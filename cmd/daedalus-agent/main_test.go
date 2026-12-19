@@ -8,7 +8,7 @@ import (
 
 // TestDaemonParent_DefaultsToStart verifies that `daedalus-agent daemon`
 // (no subcommand) dispatches to the same body as `daedalus-agent daemon
-// start`, per the brief's "start (后台跑, 默认)" clause.
+// start`, per the brief's "start (run in background, default)" clause.
 //
 // The test uses a deliberately bad config path so loadConfig fails
 // fast, BEFORE the daemon's run loop is entered. If the parent `daemon`

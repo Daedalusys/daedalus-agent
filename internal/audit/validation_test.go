@@ -1,5 +1,4 @@
-// T7 Step 5 — 真机 (real-machine) end-to-end validation of the
-// audit chain.
+// Real-machine end-to-end validation of the audit chain.
 //
 // Why a separate file: the brief asks for an end-to-end exercise
 // of audit on a real filesystem (not mocked). t.TempDir() satisfies

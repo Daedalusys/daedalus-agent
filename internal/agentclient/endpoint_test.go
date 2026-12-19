@@ -10,7 +10,7 @@ func TestEndpoint_NormalizesAndRejects(t *testing.T) {
 		name    string
 		raw     string
 		want    string
-		wantErr string // 非空表示必须报错,且错误文案必须包含该子串
+		wantErr string // non-empty means it must error and the message must contain this substring
 	}{
 		{"https 带 scheme", "https://control.example:7443", "control.example:7443", ""},
 		{"裸 host:port", "control.example:7443", "control.example:7443", ""},

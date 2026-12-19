@@ -130,15 +130,17 @@ func TestStart_ContextCancel_StopsDaemon(t *testing.T) {
 	}
 }
 
-// pastDeadlineCtx 返回一个**构造时即已过期**的 context。
+// pastDeadlineCtx returns a context that is **already expired when constructed**.
 //
-// 为什么不用 WithTimeout(1ms) + Sleep:那个写法把"期限已过"寄托在 runtime
-// 定时器的回调时刻上 —— 墙钟过了 2ms,定时器回调可能还没跑,ctx.Err() 仍然是
-// nil;此时 Stop 若恰好命中 select 的 <-done 分支就返回 nil(daedalus-agent#31:
-// 200 轮里约 1 次命中这个窗口,全量 go test 因此随机红)。
+// Why not WithTimeout(1ms) + Sleep: that relies on the runtime timer callback
+// firing to make the deadline "expired" -- after 2ms of wall time the callback
+// may not have run yet and ctx.Err() is still nil; if Stop then hits the
+// select's <-done branch it returns nil (daedalus-agent#31: about 1 in 200
+// runs hit this window, turning the full go test intermittent red).
 //
-// context.WithDeadline 对**已经过去的**期限是同步 cancel 的(Err() 立刻返回
-// context.DeadlineExceeded,不等定时器),用它表达"期限已过"没有这个时间窗。
+// context.WithDeadline cancels **already-past** deadlines synchronously (Err()
+// returns context.DeadlineExceeded immediately without waiting for a timer), so
+// using it to express "deadline passed" has no such window.
 func pastDeadlineCtx(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
 	return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -161,8 +163,9 @@ func TestStop_StopContextDeadline_ReturnsError(t *testing.T) {
 
 	deadlineCtx, cancelDeadline := pastDeadlineCtx(t)
 	defer cancelDeadline()
-	// 前提自证:构造出的 ctx 必须**此刻**就是过期态。若不是,下面的失败就不是
-	// Stop 的问题,而是前提没立住 —— 直接说出来,别让测试把两件事混为一谈。
+	// Premise self-check: the constructed ctx must be expired **right now**. If
+	// not, a failure below is a broken premise rather than a Stop bug -- say so
+	// directly instead of conflating the two.
 	if !errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("前提不成立:构造出的 ctx 未过期,err = %v", deadlineCtx.Err())
 	}
@@ -178,13 +181,16 @@ func TestStop_StopContextDeadline_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestStop_StopContextDeadline_NeverReportsSuccess 是上面那条的加固版:同一个
-// 场景连跑 200 次,每次都必须报 DeadlineExceeded。旧实现的 select 在两个分支
-// 同时就绪时随机挑一个,本机慢(关机流程比 select 长)基本复现不出,只有 CI 的
-// 快机器才偶发红 —— 所以这条测试的作用是"在快机器上把随机性压到可察觉"。
+// TestStop_StopContextDeadline_NeverReportsSuccess hardens the test above: run
+// the same scenario 200 times, each must report DeadlineExceeded. The old
+// select picked at random when both branches were ready; slow local machines
+// (shutdown outlasts the select) rarely reproduce it, only fast CI machines
+// turn intermittently red -- so this test makes the randomness observable on
+// fast machines.
 func TestStop_StopContextDeadline_NeverReportsSuccess(t *testing.T) {
-	// 前提自证:pastDeadlineCtx 必须**同步**给出过期态,否则这条测试量的
-	// 就不是"Stop 会不会把超时报成成功",而是"定时器有没有跑到"。
+	// Premise self-check: pastDeadlineCtx must report expiry **synchronously**;
+	// otherwise this test measures "did the timer fire" rather than "does Stop
+	// report a timeout as success".
 	if probe, cancelProbe := pastDeadlineCtx(t); true {
 		if !errors.Is(probe.Err(), context.DeadlineExceeded) {
 			cancelProbe()

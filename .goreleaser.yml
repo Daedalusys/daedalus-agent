@@ -1,17 +1,19 @@
-# daedalus-agent 的 goreleaser 配置(被 .github/workflows/release.yml 消费)。
+# goreleaser config for daedalus-agent (consumed by .github/workflows/release.yml).
 #
-# 产物口径(与 scripts/check-release-assets.sh、靶场取件层共用同一命名):
+# Artifact naming (shared with scripts/check-release-assets.sh and the range
+# fetch layer):
 #   daedalus-agent_<version>_linux_{amd64,arm64}.tar.gz + SHA256SUMS
-#   <version> 不带前导 v(tag v0.1.0 → 资产名里的 0.1.0)
+#   <version> has no leading v (tag v0.1.0 -> 0.1.0 in asset names)
 #
-# 包内版式(必须 wrap 一层目录):
+# In-package layout (must wrap one directory):
 #   daedalus-agent_0.1.0_linux_amd64/
-#     bin/daedalus-agent      ← 由 builds[].binary 的 bin/ 前缀决定
-#     scripts/install.sh      ← 由 archives[].files 决定(安装脚本随包走,
-#                                机器上不再散落脚本)
-#   scripts/install.sh:136-148 接受三种版式,release 走第 3 种
-#   (`<anything>/bin/daedalus-agent`);靶场 agent-e2e.sh 用
-#   `find -maxdepth 3 -path '*/scripts/*'` 找安装脚本,多一层目录正好落在深度 3。
+#     bin/daedalus-agent      <- from the bin/ prefix in builds[].binary
+#     scripts/install.sh      <- from archives[].files (the installer travels
+#                                with the package, so machines do not scatter scripts)
+#   install.sh accepts three layouts and releases use the third
+#   (`<anything>/bin/daedalus-agent`); the range agent-e2e.sh script finds the
+#   installer with `find -maxdepth 3 -path '*/scripts/*'`, and one extra
+#   directory lands exactly at depth 3.
 version: 2
 
 project_name: daedalus-agent
@@ -23,9 +25,11 @@ builds:
     env: [CGO_ENABLED=0]
     goos: [linux]
     goarch: [amd64, arm64]
-    # 版本自证:cmd/daedalus-agent/main.go 的 version/commit/buildDate 三件由 -X
-    # 注入。没注入(本地 go build)时版本串是 0.1.0-dev;注入后是
-    # `<version> commit=<7 位 sha> built=<RFC3339>`,机器上装完能自证是发布版。
+    # Version self-proof: -X injects version/commit/buildDate into
+    # cmd/daedalus-agent/main.go. Without injection (local go build) the version
+    # string is 0.1.0-dev; with injection it is
+    # `<version> commit=<7-char sha> built=<RFC3339>`, so an installed machine
+    # can prove it runs the release build.
     ldflags:
       - -s -w
       - -X main.version={{ .Version }}
@@ -43,10 +47,13 @@ archives:
 checksum:
   name_template: SHA256SUMS
 
-# 快照版本 = 正式版本号。--snapshot 在 release.yml 里只用来"上传前跑闸门",
-# 它造的资产名必须与将来真发布的一模一样 —— 否则闸门断言的是一批根本不存在的
-# 名字。goreleaser 默认给快照加 `-SNAPSHOT-<sha>` 后缀,那样 CI 里"用 tag 版本号
-# 精确断言资产名"这条就永远过不了;故这里把快照版本钉成 {{ .Version }}。
-# 注意:快照产物只在 dist/ 里,不上传、也不覆盖已发布资产(重跑守卫见 release.yml)。
+# Snapshot version = release version. release.yml uses --snapshot only to "run
+# gates before upload", so the asset names it builds must exactly match the
+# real publish -- otherwise the gate asserts names that never exist. goreleaser
+# appends `-SNAPSHOT-<sha>` to snapshots by default, which would make CI's
+# "assert exact asset names from the tag version" fail forever; so pin the
+# snapshot version to {{ .Version }} here.
+# Note: snapshot artifacts stay in dist/, are never uploaded and never overwrite
+# published assets (the rerun guard lives in release.yml).
 snapshot:
   version_template: '{{ .Version }}'

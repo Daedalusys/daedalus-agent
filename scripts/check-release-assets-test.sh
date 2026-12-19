@@ -1,32 +1,38 @@
 #!/usr/bin/env bash
-# check-release-assets-test.sh —— check-release-assets.sh 的表驱动自检。
+# check-release-assets-test.sh -- table-driven self-test for check-release-assets.sh.
 #
-# 为什么要自检:发布资产闸门是"坏包不上 release"的最后一道防线,而它自己
-# 不会被 CI 的单测覆盖(它跑在造包之后)。自检用 mktemp -d 造合成 dist 目录
-# (tar -czf 造带 bin/ scripts/ 的包),逐个用例跑被测脚本,断言**退出码**与
-# **提示文案**(文案要点名缺什么,否则运维看到"资产不全"还是不知道该查哪一项)。
+# Why self-test: the release asset gate is the last line of defense for "no bad
+# package reaches the release", yet CI unit tests do not cover the gate itself
+# (it runs after packaging). This self-test builds synthetic dist directories
+# with mktemp -d (tar -czf packages with bin/ and scripts/) and runs the subject
+# on each case, asserting **exit code** and **message text** (the message must
+# name the missing item, or operators seeing "assets incomplete" still would
+# not know what to check).
 #
-# 用例 1-4 是主路径(齐全 / 缺 arch / 缺校验和 / 缺包内安装脚本);
-# 用例 5-6 钉住匹配口径:精确版本号不得被 snapshot 包冒充(假绿),
-# 而 snapshot 形态的版本号要能按前缀命中 —— 两档都不能偏。
+# Cases 1-4 are the main paths (complete / missing arch / missing checksum /
+# missing in-package installer); cases 5-6 pin the matching rule: an exact
+# version must never be impersonated by a snapshot package (false green), while
+# a snapshot-shaped version must match by prefix -- neither tier may drift.
 #
-# 全程无副作用:只读仓库里的被测脚本,产物全在临时目录,不碰仓库的 dist/。
+# No side effects: only reads the subject script in the repo; artifacts stay in
+# temporary directories and the repo's dist/ is never touched.
 #
-# 用法: bash scripts/check-release-assets-test.sh
+# Usage: bash scripts/check-release-assets-test.sh
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUBJECT="${SCRIPT_DIR}/check-release-assets.sh"
 
-# 自检用的版本号:必须是"不带 v"的形态(与 goreleaser 的 {{ .Version }} 同形),
-# 刻意取一个仓库里不存在的版本,免得误判到真产物。
+# Version for the self-test: must have no leading v (same shape as goreleaser's
+# {{ .Version }}); deliberately a version absent from the repo so it cannot hit
+# real artifacts.
 VERSION="9.9.9"
 
 fail_n=0
 pass_n=0
 
-# 被测脚本还不存在时:这是"红灯"的正常形态,立刻报失败(只记 1 条,别把
-# 六个用例重复计成六条噪声)。
+# When the subject script does not exist yet: this is the normal red state, so
+# report failure immediately (one entry, not six noisy per-case failures).
 if [ ! -f "$SUBJECT" ]; then
     echo "被测脚本不存在: ${SUBJECT}"
     echo "RESULT: SELFTEST FAIL (1)"
@@ -36,10 +42,10 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# --- 造合成产物 -------------------------------------------------------------
+# --- build synthetic artifacts ----------------------------------------------
 
-# stage_pkg <stage-root> <带 install.sh:0|1>
-# 造一个包内布局:<包名>/bin/daedalus-agent(+ <包名>/scripts/install.sh)。
+# stage_pkg <stage-root> <with install.sh: 0|1>
+# Create an in-package layout: <pkg>/bin/daedalus-agent (+ <pkg>/scripts/install.sh).
 stage_pkg() {
     local root="$1" with_install="$2"
     mkdir -p "$root/pkg/bin"
@@ -52,9 +58,10 @@ stage_pkg() {
     fi
 }
 
-# make_tarball <distdir> <token> <arch> <带 install.sh:0|1>
-# 造 daedalus-agent_<token>_linux_<arch>.tar.gz;token 可刻意与 VERSION 不同,
-# 用来模拟 snapshot 版本形态(不在测试里写死 goreleaser 的具体形态)。
+# make_tarball <distdir> <token> <arch> <with install.sh: 0|1>
+# Create daedalus-agent_<token>_linux_<arch>.tar.gz; token may deliberately differ
+# from VERSION to simulate snapshot version shapes (without hardcoding goreleaser's
+# concrete shape in the test).
 make_tarball() {
     local dist="$1" token="$2" arch="$3" with_install="$4" stage
     stage="$(mktemp -d)"
@@ -63,30 +70,30 @@ make_tarball() {
     rm -rf "$stage"
 }
 
-# make_sums <distdir> —— 造一份 SHA256SUMS(内容不必真,闸门只看它在不在)。
+# make_sums <distdir> -- create a SHA256SUMS (contents need not be real; the gate only checks presence).
 make_sums() {
     local dist="$1"
     printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" \
         "daedalus-agent_${VERSION}_linux_amd64.tar.gz" >"${dist}/SHA256SUMS"
 }
 
-# new_dist —— 造一个空的合成 dist 目录。
+# new_dist -- create an empty synthetic dist directory.
 new_dist() {
     local d
     d="$(mktemp -d -p "$TMP")"
     printf '%s' "$d"
 }
 
-# --- 断言 -------------------------------------------------------------------
+# --- assertions -------------------------------------------------------------
 
-# run_subject <distdir> [version] → 置全局 out(合并 stdout/stderr)与 rc(退出码)。
+# run_subject <distdir> [version] -> set globals out (merged stdout/stderr) and rc (exit code).
 run_subject() {
     local dist="$1" version="${2:-$VERSION}"
     out="$(bash "$SUBJECT" "$dist" "$version" 2>&1)"
     rc=$?
 }
 
-# expect <名称> <期望退出码> <期望关键字>
+# expect <name> <expected exit code> <expected keyword>
 expect() {
     local name="$1" want_rc="$2" want_kw="$3"
     if [ "$rc" != "$want_rc" ]; then
@@ -107,7 +114,7 @@ expect() {
 
 echo "== check-release-assets-test.sh =="
 
-# 用例1:三件齐全、包内布局正确 → exit 0。
+# Case 1: all three present and in-package layout correct -> exit 0.
 d="$(new_dist)"
 make_tarball "$d" "$VERSION" amd64 1
 make_tarball "$d" "$VERSION" arm64 1
@@ -115,21 +122,21 @@ make_sums "$d"
 run_subject "$d"
 expect "三件齐全、包内布局正确 → exit 0" 0 "check-release-assets: OK"
 
-# 用例2:缺 arm64 包 → exit 1,输出点名 arm64。
+# Case 2: missing arm64 package -> exit 1, output names arm64.
 d="$(new_dist)"
 make_tarball "$d" "$VERSION" amd64 1
 make_sums "$d"
 run_subject "$d"
 expect "缺 arm64 包 → exit 1 且点名 arm64" 1 "arm64"
 
-# 用例3:缺 SHA256SUMS → exit 1,输出点名 SHA256SUMS。
+# Case 3: missing SHA256SUMS -> exit 1, output names SHA256SUMS.
 d="$(new_dist)"
 make_tarball "$d" "$VERSION" amd64 1
 make_tarball "$d" "$VERSION" arm64 1
 run_subject "$d"
 expect "缺 SHA256SUMS → exit 1 且点名 SHA256SUMS" 1 "SHA256SUMS"
 
-# 用例4:tarball 里没有 scripts/install.sh → exit 1,输出点名 install.sh。
+# Case 4: tarball lacks scripts/install.sh -> exit 1, output names install.sh.
 d="$(new_dist)"
 make_tarball "$d" "$VERSION" amd64 0
 make_tarball "$d" "$VERSION" arm64 0
@@ -137,8 +144,9 @@ make_sums "$d"
 run_subject "$d"
 expect "包内缺 scripts/install.sh → exit 1 且点名 install.sh" 1 "install.sh"
 
-# 用例5(假绿守卫):传入精确版本 9.9.9,dist 里只有带 SNAPSHOT 后缀的包
-# → 必须 exit 1。否则快照包会冒充正片,release 里可能传上未定版的产物。
+# Case 5 (false-green guard): pass exact version 9.9.9 while dist holds only
+# SNAPSHOT-suffixed packages -> must exit 1. Otherwise a snapshot package could
+# impersonate a real release and an unpinned artifact could be uploaded.
 d="$(new_dist)"
 make_tarball "$d" "${VERSION}-SNAPSHOT-fake123" amd64 1
 make_tarball "$d" "${VERSION}-SNAPSHOT-fake123" arm64 1
@@ -146,8 +154,9 @@ make_sums "$d"
 run_subject "$d"
 expect "精确版本不得被 SNAPSHOT 包冒充 → exit 1 且点名 amd64" 1 "amd64"
 
-# 用例6(snapshot 容忍):传入带 snapshot 后缀的版本,资产是另一种 snapshot
-# 形态 → 按前缀命中,exit 0(不在脚本/测试里写死 goreleaser 的具体形态)。
+# Case 6 (snapshot tolerance): pass a snapshot-suffixed version while assets
+# use another snapshot shape -> prefix match, exit 0 (do not hardcode
+# goreleaser's concrete shape in script or tests).
 d="$(new_dist)"
 make_tarball "$d" "${VERSION}-SNAPSHOT-fake123" amd64 1
 make_tarball "$d" "${VERSION}-SNAPSHOT-fake123" arm64 1

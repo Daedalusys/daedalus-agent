@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# check-release-assets.sh —— 发布资产闸门:造完包、**上传到 release 之前**断言
-# dist/ 里的资产齐不齐、包内版式对不对。任一项不满足即退出 1,并逐条打印缺什么。
+# check-release-assets.sh -- release asset gate: after packaging and **before
+# uploading to the release**, assert that dist/ has all assets and that the
+# in-package layout is correct. Any violation exits 1 and prints each missing item.
 #
-# 用法: check-release-assets.sh <dist-dir> <version>
-#   <dist-dir>:goreleaser 的产物目录(通常是 ./dist)
-#   <version>  :版本号,通常不带 v(如 0.1.0);snapshot 跑法传什么都能命中
+# Usage: check-release-assets.sh <dist-dir> <version>
+#   <dist-dir>: goreleaser output directory (usually ./dist)
+#   <version>  : version string, usually without a leading v (e.g. 0.1.0); any
+#                snapshot form passed here still matches
 #
-# 匹配口径(前缀 + 精确,两档):
-#   - 先按"前缀"找候选:文件名形如 daedalus-agent_<token>_linux_<arch>.tar.gz,
-#     <token> 与传入的 <version> 相等、或两者互为前缀 → 命中。这样 goreleaser 的
-#     snapshot 版本形态(随版本变,本仓不写死它)不必钉进脚本与测试。
-#   - 但当传入的 <version> 里**不含 snapshot**(它是一个精确的发布版本号)时,
-#     只认文件名与 daedalus-agent_<version>_linux_<arch>.tar.gz 完全相等 ——
-#     否则 "0.1.0" 会把 "0.1.0-SNAPSHOT-xxx" 的快照包当成正片命中(假绿)。
+# Matching rule (prefix + exact, two tiers):
+#   - First match candidates by prefix: filenames of the form
+#     daedalus-agent_<token>_linux_<arch>.tar.gz, where <token> equals the
+#     given <version> or is a prefix of it (or vice versa). This way
+#     goreleaser's snapshot version shape (which varies and is not hardcoded
+#     in this repo's scripts/tests) need not be pinned.
+#   - But when the passed <version> does **not** contain snapshot (it is an
+#     exact release version), accept only filenames exactly equal to
+#     daedalus-agent_<version>_linux_<arch>.tar.gz -- otherwise "0.1.0" would
+#     match "0.1.0-SNAPSHOT-xxx" as a real release (false green).
 #
-# 包内版式(按 tar -tzf 的完整路径匹配,不靠解包后猜):
-#   每个 tarball 里必须同时有 <包名>/bin/daedalus-agent 与 <包名>/scripts/install.sh
-#   ——install.sh 随包走,机器上不再散落脚本;靶场也靠 '*/scripts/*' 找它。
+# In-package layout (matched against full tar -tzf paths, not guessed after
+# extraction): every tarball must contain both <pkg>/bin/daedalus-agent and
+# <pkg>/scripts/install.sh -- install.sh travels with the package, so machines
+# do not scatter scripts; the range harness finds it via '*/scripts/*' too.
 #
-# 退出码:0 = 全齐;1 = 有缺项(逐条打印缺什么,不笼统说"资产不全")。
+# Exit codes: 0 = all present; 1 = missing items (printed one by one, never a
+# bare "assets incomplete").
 set -uo pipefail
 
 DIST="${1:-}"
@@ -35,13 +42,13 @@ fi
 
 missing=0
 
-# report <消息> —— 记一条缺项(打印到 stdout,便于 CI 日志与自检抓取)。
+# report <message> -- record one missing item (printed to stdout so CI logs and self-tests can capture it).
 report() {
     echo "check-release-assets: $*"
     missing=1
 }
 
-# version_is_snapshot <version> —— 该版本号是不是 snapshot 形态(大小写无关)。
+# version_is_snapshot <version> -- whether the version is snapshot-shaped (case-insensitive).
 version_is_snapshot() {
     case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
         *snapshot*) return 0 ;;
@@ -49,10 +56,11 @@ version_is_snapshot() {
     esac
 }
 
-# token_matches <token> <version> —— 该候选包的版本 token 是否算命中。
-#   - 完全相等 → 命中;
-#   - 只有 snapshot 形态的版本号才允许"互为前缀"这种宽松匹配;
-#     精确版本号(不含 snapshot)必须完全相等,否则快照包会冒充正片(假绿)。
+# token_matches <token> <version> -- whether a candidate tarball's version token matches.
+#   - exact equality -> match;
+#   - only snapshot-shaped versions allow loose prefix matching either way;
+#     an exact version (without snapshot) must match exactly, or a snapshot
+#     tarball would impersonate a real release (false green).
 token_matches() {
     local token="$1" version="$2"
     if [ "$token" = "$version" ]; then
@@ -67,14 +75,14 @@ token_matches() {
     return 1
 }
 
-# --- 逐个 arch 检查资产与包内布局 -------------------------------------------
+# --- check assets and in-package layout per arch ----------------------------
 
 for arch in amd64 arm64; do
     want="daedalus-agent_${VERSION}_linux_${arch}.tar.gz"
     hit=""
     near_miss=""
 
-    # 候选:daedalus-agent_*_linux_<arch>.tar.gz;逐个抽出版本 token 比对。
+    # Candidates: daedalus-agent_*_linux_<arch>.tar.gz; extract each version token and compare.
     for candidate in "${DIST}"/daedalus-agent_*_linux_"${arch}".tar.gz; do
         [ -f "$candidate" ] || continue
         base="$(basename "$candidate")"
@@ -96,7 +104,7 @@ for arch in amd64 arm64; do
         continue
     fi
 
-    # 包内版式:必须同时有 bin/daedalus-agent 与 scripts/install.sh。
+    # In-package layout: must contain both bin/daedalus-agent and scripts/install.sh.
     listing="$(tar -tzf "${DIST}/${hit}" 2>/dev/null)"
     if ! printf '%s\n' "$listing" | grep -Eq '(^|/)bin/daedalus-agent$'; then
         report "包内缺 bin/daedalus-agent: ${hit}"
@@ -106,7 +114,7 @@ for arch in amd64 arm64; do
     fi
 done
 
-# --- 校验和文件 --------------------------------------------------------------
+# --- checksum file ----------------------------------------------------------
 
 if [ ! -f "${DIST}/SHA256SUMS" ]; then
     report "缺 SHA256SUMS: ${DIST}/SHA256SUMS"

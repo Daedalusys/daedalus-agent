@@ -1,30 +1,34 @@
 ---
-# daedalus-agent 的 tag 驱动发布流水线。
+# Tag-driven release pipeline for daedalus-agent.
 #
-# 目的:机器/靶场只从 GitHub Release 装 agent,退役"在开发机上手工 go build +
-# tar + scp 到各台机器"的老路(脚本散落各机、版本无法自证)。
+# Purpose: machines and ranges install the agent only from a GitHub Release,
+# retiring the old path of "manual go build + tar + scp from a dev machine"
+# (scripts scattered across hosts, versions self-unprovable).
 #
-# 链路(顺序即步骤顺序,闸门必须在**上传之前**):
-#   tag v* → go test → 重跑守卫 → goreleaser check
-#          → goreleaser --snapshot(只造 dist/,不上传)
-#          → scripts/check-release-assets.sh(资产齐不齐、包内版式对不对)
-#          → goreleaser release(真发布:资产 + SHA256SUMS)
-#          → actions/attest(SLSA provenance,消费方 gh attestation verify 校验)
+# Chain (the order is the step order; the gate must run **before upload**):
+#   tag v* -> go test -> rerun guard -> goreleaser check
+#          -> goreleaser --snapshot (only builds dist/, no upload)
+#          -> scripts/check-release-assets.sh (assets complete and in-package layout)
+#          -> goreleaser release (real publish: assets + SHA256SUMS)
+#          -> actions/attest (SLSA provenance, verified by consumers via gh attestation verify)
 #
-# 为什么闸门必须在上传前:release 资产按本仓口径**不可重发**(重跑会覆盖已发布
-# 资产,attestation 与新文件摘要失配),坏包一旦上传就只能改版本号重来。
+# Why the gate must precede upload: under this repo's policy release assets
+# **cannot be reissued** (a rerun overwrites published assets while the
+# attestation keeps the old digest), so a bad package once uploaded can only be
+# fixed by bumping the version.
 #
-# 配置见仓根 .goreleaser.yml(交叉编译 linux/amd64+arm64、wrap 一层目录、
-# 包里带 bin/daedalus-agent 与 scripts/install.sh、校验和名 SHA256SUMS)。
+# Config lives in repo-root .goreleaser.yml (cross-compiles linux/amd64+arm64,
+# wraps one directory, tarball carries bin/daedalus-agent and scripts/install.sh,
+# checksum file named SHA256SUMS).
 name: daedalus-agent Release
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
-# contents: goreleaser 创建 GitHub release 并上传资产。
-# id-token: attestation 用 OIDC token 换 Sigstore 签名身份。
-# attestations: attestation 写入本仓 attestation 存储。
+# contents: goreleaser creates the GitHub release and uploads assets.
+# id-token: attestation exchanges the OIDC token for a Sigstore signing identity.
+# attestations: attestation writes to this repo's attestation storage.
 permissions:
   contents: write
   id-token: write
@@ -38,18 +42,19 @@ jobs:
       - name: Checkout agent
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # 不把 GITHUB_TOKEN 持久化进 .git/config:goreleaser 从环境变量取
-          # token,不读 .git/config 的 http.extraheader。
+          # Do not persist GITHUB_TOKEN into .git/config: goreleaser reads the
+          # token from the environment, not from .git/config http.extraheader.
           persist-credentials: false
-          # goreleaser 需要完整 git 历史(算 .Version/.ShortCommit/.CommitDate 与 changelog)。
+          # goreleaser needs full git history (computes .Version/.ShortCommit/.CommitDate and changelog).
           fetch-depth: 0
-          # 检出到子目录:go.mod 里 replace github.com/Daedalusys/daedalus-sdk => ../daedalus-sdk,
-          # SDK 必须落在平级位置,否则 go build 直接解析不到。
+          # Check out into a subdirectory: go.mod has replace github.com/Daedalusys/daedalus-sdk => ../daedalus-sdk,
+          # so the SDK must sit at the sibling position or go build cannot resolve it.
           path: daedalus-agent
 
       - name: Resolve SDK pin
-        # 出货构建必须钉住 SDK:ref 取自 go.mod,占位/缺失即 fail-closed。
-        # 否则「attestation 证明过的 tarball」无法由同一 commit 重建。
+        # Shipping builds must pin the SDK: ref comes from go.mod and a
+        # placeholder/missing pin fails closed. Otherwise the attested tarball
+        # cannot be rebuilt from the same commit.
         id: sdk-pin
         shell: bash
         working-directory: daedalus-agent
@@ -67,16 +72,17 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.26.x'
-          # 本 workflow 只由 tag push / dispatch 触发,不接受 PR —— 缓存条目不会
-          # 被 PR 分支写入,故保留 cache(发布腿提速)。
+          # This workflow triggers only on tag push / dispatch, never PRs, so PR
+          # branches cannot write cache entries; keep cache on for faster release leg.
           cache: true
           cache-dependency-path: |
             daedalus-agent/go.sum
             daedalus-sdk/go.sum
 
       - name: 触发守卫(只接受 tag)
-        # workflow_dispatch 可以被任意分支触发;goreleaser 用 git tag 定版本,
-        # 在分支上跑会得到 0.0.0 之类的假版本。宁可直接拒,也不产出不可信的 release。
+        # workflow_dispatch can be triggered from any branch; goreleaser derives
+        # the version from the git tag, so a branch run yields a fake version like
+        # 0.0.0. Reject outright instead of producing an untrusted release.
         run: |
           if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
             echo "release 只能由 tag 触发(当前 ref=${GITHUB_REF},类型=${GITHUB_REF_TYPE});请在 tag 上 dispatch。" >&2
@@ -84,13 +90,14 @@ jobs:
           fi
 
       - name: Go Test
-        # 发布前守门:全量单测必须绿才出包。
+        # Pre-release gate: the full unit test suite must be green before packaging.
         working-directory: daedalus-agent
         run: go test ./...
 
       - name: 重跑守卫(同 tag 不可重发)
-        # 同 tag 重跑会覆盖已发布的资产,而 attestation 是按上一轮的文件摘要签的
-        # —— 两者对不上,消费方 verify 会失败。要重发请改版本号后重新打 tag。
+        # Rerunning the same tag overwrites published assets while the
+        # attestation was signed for the previous digest -- they mismatch and
+        # consumer verify fails. To re-release, bump the version and tag again.
         working-directory: daedalus-agent
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -101,7 +108,8 @@ jobs:
           fi
 
       - name: goreleaser check
-        # 配置解析/废弃键检查:配置写错要在造包之前就红,别等半个 release 跑完。
+        # Config parse/deprecated-key check: a bad config turns red before
+        # packaging instead of halfway through a release.
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -110,9 +118,10 @@ jobs:
           args: check
 
       - name: 造包(snapshot;只写 dist/,不上传)
-        # --snapshot 不发布:产物只落 dist/。.goreleaser.yml 把快照版本钉成
-        # {{ .Version }},所以这里造的资产名与下一轮真发布完全同名 —— 闸门断言的
-        # 就是将来真要上传的那批名字。
+        # --snapshot does not publish: artifacts stay in dist/. .goreleaser.yml
+        # pins the snapshot version to {{ .Version }}, so the asset names built
+        # here exactly match the real publish -- the gate asserts the names that
+        # will actually be uploaded.
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -121,15 +130,18 @@ jobs:
           args: release --snapshot --clean
 
       - name: 资产闸门(上传前)
-        # 两件 tarball(linux_amd64 / linux_arm64)+ SHA256SUMS 必须齐;每个包里必须
-        # 同时有 bin/daedalus-agent 与 scripts/install.sh。版本号用 tag 去 v 的精确值
-        # (v0.1.0 → 0.1.0),精确版本只认完全同名的资产,快照形态不得冒充(见脚本注释)。
+        # Two tarballs (linux_amd64 / linux_arm64) + SHA256SUMS must be present,
+        # and every tarball must contain both bin/daedalus-agent and
+        # scripts/install.sh. The version is the tag with v stripped exactly
+        # (v0.1.0 -> 0.1.0); exact-version checks accept only identically named
+        # assets, so snapshot forms cannot impersonate them (see script comments).
         working-directory: daedalus-agent
         run: bash scripts/check-release-assets.sh dist "${GITHUB_REF_NAME#v}"
 
       - name: 真发布(goreleaser;建 release + 上传资产与 SHA256SUMS)
-        # --clean 清掉快照的 dist/,用同一 tag 重新造包再上传:闸门已经用同名产物
-        # 验过版式,这里不会出现"名字对了但版式变了"的漂移。
+        # --clean wipes the snapshot dist/ and rebuilds from the same tag before
+        # uploading: the gate already validated the layout under the same names,
+        # so there is no drift where the name matches but the layout changed.
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -140,8 +152,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Attest 发布资产 provenance
-        # SLSA v1.0 Build L2:attestation 以文件摘要为 subject,故放在发布之后不影响
-        # 与已上传资产的对应。消费方校验:gh attestation verify <tarball> --repo <owner>/<repo>
+        # SLSA v1.0 Build L2: the attestation subject is the file digest, so
+        # running after publish still matches the uploaded assets. Consumers
+        # verify with: gh attestation verify <tarball> --repo <owner>/<repo>
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: daedalus-agent/dist/*.tar.gz

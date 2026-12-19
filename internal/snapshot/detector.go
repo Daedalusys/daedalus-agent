@@ -1,7 +1,8 @@
 // Package snapshot — Detector wrapper.
 //
-// Detect() 真实探测宿主自带的快照机制,但 RPC 层仍需要"多次调用看到同一个
-// 答案",所以用 Detector 把结果缓存起来。
+// Detect() really probes the host's native snapshot mechanism, but the RPC
+// layer still needs "repeated calls see the same answer", so Detector caches
+// the result.
 //
 // Detector is concurrency-safe: the cache is guarded by a mutex
 // so two simultaneous Register / ApplyIntent calls cannot race
@@ -41,8 +42,9 @@ func NewDetector() *Detector {
 // detection has been performed yet, it invokes Detect() and
 // caches the result. Subsequent calls return the cached answer.
 //
-// 懒检测的理由是启动顺序与测试成本:daemon 可以在快照子系统就绪前
-// 起来,而且不调用 Capability() 的测试不必为此准备宿主环境。
+// Lazy detection is for startup order and test cost: the daemon can come up
+// before the snapshot subsystem is ready, and tests that never call
+// Capability() need not prepare a host environment for it.
 func (d *Detector) Capability() agentv1.SnapshotCapability {
 	d.mu.Lock()
 	defer d.mu.Unlock()

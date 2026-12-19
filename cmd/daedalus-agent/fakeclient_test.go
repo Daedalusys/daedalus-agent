@@ -24,7 +24,7 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/config"
 )
 
-// writeTestCert 生成一张自签叶子证书并返回 cert 路径(register 组装请求时要读它)。
+// writeTestCert generates a self-signed leaf cert and returns its path (register reads it when building requests).
 func writeTestCert(t *testing.T) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -54,8 +54,9 @@ func writeTestCert(t *testing.T) string {
 	return path
 }
 
-// writeTestConfig 写一份最小可校验 YAML,并配上可读的证书,返回配置路径。
-// 配置里的地址固定为 127.0.0.1:19443,供地址覆盖类断言引用。
+// writeTestConfig writes a minimal validatable YAML with a readable cert and
+// returns the config path. The address is fixed to 127.0.0.1:19443 for
+// address-override assertions to reference.
 func writeTestConfig(t *testing.T, dir string) string {
 	t.Helper()
 	certPath := writeTestCert(t)
@@ -72,8 +73,8 @@ audit_dir: %s
 	return path
 }
 
-// fakeAgentClient 是 agentv1.AgentServiceClient 的桩:每个 RPC 一个函数字段,
-// 未赋值的 RPC 返回 codes.Unimplemented。
+// fakeAgentClient is a stub for agentv1.AgentServiceClient: one function field
+// per RPC; an unset RPC returns codes.Unimplemented.
 type fakeAgentClient struct {
 	registerFn  func(context.Context, *agentv1.RegisterRequest, ...grpc.CallOption) (*agentv1.RegisterResponse, error)
 	applyFn     func(context.Context, *agentv1.ApplyIntentRequest, ...grpc.CallOption) (*agentv1.ApplyIntentResponse, error)
@@ -141,7 +142,7 @@ func (f *fakeAgentClient) CallTool(ctx context.Context, in *agentv1.CallToolRequ
 	return f.callToolFn(ctx, in, opts...)
 }
 
-// dialRecorder 记录 dialClient 被调用时收到的配置与调用次数。
+// dialRecorder records the config received when dialClient is called and whether it was called.
 type dialRecorder struct {
 	cfg    *config.Config
 	called bool
@@ -154,8 +155,8 @@ func installStubDial(t *testing.T, client agentv1.AgentServiceClient) *dialRecor
 	})
 }
 
-// installStubDialFunc 用于需要断言"压根没建连"的用例(用法错误必须在
-// 任何网络行为之前被拒)。
+// installStubDialFunc is for cases that assert "no dial at all" (usage errors
+// must be rejected before any network behavior).
 func installStubDialFunc(t *testing.T, fn func(*config.Config) (agentv1.AgentServiceClient, func() error, error)) *dialRecorder {
 	t.Helper()
 	rec := &dialRecorder{}

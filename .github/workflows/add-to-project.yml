@@ -1,12 +1,14 @@
-# 新建 issue 自动落进组织看板 Daedalus Roadmap(project 1)。
+# Auto-add newly opened issues to the org board Daedalus Roadmap (project 1).
 #
-# 为什么不用项目内置的 "Auto-add to project":那个工作流只能绑一个仓
-# (2026-11-15 实测:daedalus-core 开单 50 秒内自动进板,daedalus-plugins 开单
-# 85 秒后既无 added_to_project_v2 事件、也不在板上),本仓不在它覆盖范围内,
-# 所以用官方 action 补这一刀。
+# Why not use the built-in "Auto-add to project": that workflow can bind only
+# one repo. Measured 2026-11-15: an issue opened in daedalus-core reached the
+# board within 50s, while one opened in daedalus-plugins had no
+# added_to_project_v2 event and was still off the board after 85s. This repo
+# is outside its coverage, so we add this with the official action.
 #
-# 需要 secret:ADD_TO_PROJECT_TOKEN —— classic PAT,勾 project + repo。
-# 没配时这一步跳过(不让每次建单都红一条),message 会提示改用 board add 手工搬。
+# Requires secret ADD_TO_PROJECT_TOKEN: a classic PAT with project + repo scopes.
+# When unset, this step is skipped (so it does not turn every new issue red),
+# and the message tells the operator to add the issue to the board manually.
 
 name: Add issues to Daedalus Roadmap
 
@@ -18,15 +20,16 @@ permissions: {}
 
 jobs:
   add-to-project:
-    # runner 与四仓其余 workflow 同款
+    # Same runner as the other workflows across the four repos
     runs-on: ubuntu-24.04
     env:
       ADD_TO_PROJECT_TOKEN: ${{ secrets.ADD_TO_PROJECT_TOKEN }}
     steps:
       - name: 未配置 token 时跳过(避免每次建单都红)
         if: env.ADD_TO_PROJECT_TOKEN == ''
-        # 用 block scalar:行内标量里只要出现"空格 + 井号",YAML 就会把它当注释起点,
-        # 引号随之被截断 —— 脚本变成 unexpected EOF(2026-11-15 实测:sdk 每次建单都红一条)。
+        # Use a block scalar: in an inline scalar, any "space + hash" starts a
+        # YAML comment and truncates the quoted text, turning the script into
+        # an unexpected EOF (measured 2026-11-15: sdk turned red on every issue).
         run: |
           echo "ADD_TO_PROJECT_TOKEN 未配置,跳过自动落板"
           echo "请用 board add 手工把该 issue 加进 project 1"

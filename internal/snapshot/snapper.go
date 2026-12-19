@@ -2,20 +2,23 @@ package snapshot
 
 import "os"
 
-// snapperConfigPath 是 snapper 的默认配置(受管子卷)路径。
+// snapperConfigPath is snapper's default config (managed subvolume) path.
 //
-// 与 internal/rollback 的 snapperConfig 同名同值("root"),这里复制一份
-// 而不是跨包导出:snapshot 是探测层,rollback 是执行层,让探测层依赖执行层
-// 会把两层的边界搅浑。做成变量便于测试替换。
+// Same name and value ("root") as internal/rollback's snapperConfig, copied
+// here rather than exported across packages: snapshot is the probe layer and
+// rollback is the execution layer; making the probe layer depend on the
+// execution layer would blur the boundary between them. A variable so tests
+// can replace it.
 var snapperConfigPath = "/etc/snapper/configs/root"
 
-// probeSnapper 要求**二进制 + 配置**都在。
+// probeSnapper requires **both binary and config**.
 //
-// 只看 LookPath 会在"装了 snapper 但没初始化配置"的宿主上误报:后端真去
-// 建快照时才失败,而且失败发生在已经受理 intent 之后。在这里提前判掉,
-// 让能力上报与后端可用性一致。
+// Checking only LookPath falsely reports on hosts where snapper is installed
+// but config is not initialized: the backend fails only when actually taking a
+// snapshot, after an intent was already accepted. Rejecting here keeps the
+// reported capability aligned with backend usability.
 //
-// 做成包级变量,理由同 probeBtrfs。
+// A package-level variable for the same reason as probeBtrfs.
 var probeSnapper = func() (bool, error) {
 	if _, err := execLookPath("snapper"); err != nil {
 		return false, nil

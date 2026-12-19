@@ -1,7 +1,8 @@
 // Tests for the snapshot backend capability probe.
 //
-// Detect() 恢复真实探测:宿主自带机制按 snapper > lvm > btrfs > rsync 的
-// 优先级上报。探针之间是包级变量缝,测试替换它们即可,不碰真机。
+// Detect() performs real probing again: host mechanisms are reported in the
+// priority order snapper > lvm > btrfs > rsync. Probes are package-level
+// variable seams; tests replace them without touching the real host.
 package snapshot
 
 import (
@@ -52,7 +53,7 @@ func captureStderr(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-// stubProbes 把四个探针换成返回常量的 fake,并返回还原函数。
+// stubProbes replaces the four probes with constant-returning fakes and returns a restore func.
 func stubProbes(t *testing.T, snapper, lvm, btrfs, rsync bool) func() {
 	t.Helper()
 	origSnapper, origLVM, origBtrfs, origRsync := probeSnapper, probeLVM, probeBtrfs, probeRsync
@@ -68,7 +69,7 @@ func stubProbes(t *testing.T, snapper, lvm, btrfs, rsync bool) func() {
 	}
 }
 
-// Detect 的优先级钉死:snapper > lvm > btrfs > rsync > none。
+// Pins Detect's priority: snapper > lvm > btrfs > rsync > none.
 func TestDetectPriority(t *testing.T) {
 	cases := []struct {
 		name                       string
@@ -92,7 +93,7 @@ func TestDetectPriority(t *testing.T) {
 	}
 }
 
-// Detect 仍要留一行能力日志:操作员读 journald 时要能看见上报值。
+// Detect must still log one capability line: operators reading journald need to see the reported value.
 func TestDetectLogsCapability(t *testing.T) {
 	restore := stubProbes(t, false, false, false, false)
 	defer restore()
@@ -107,8 +108,8 @@ func TestDetectLogsCapability(t *testing.T) {
 	}
 }
 
-// btrfs 装了但根文件系统不是 btrfs:必须报"不可用",不能因为 PATH 里有
-// 这个二进制就误判。
+// btrfs installed but the root filesystem is not btrfs: must report
+// "unavailable"; mere presence on PATH must not cause a false positive.
 func TestProbeBtrfsNeedsBtrfsRoot(t *testing.T) {
 	resetHooks(t)
 	execLookPath = func(name string) (string, error) {
@@ -130,8 +131,9 @@ func TestProbeBtrfsNeedsBtrfsRoot(t *testing.T) {
 	}
 }
 
-// snapper 二进制在、但缺少配置文件:不能报 SNAPSHOT_SNAPPER,否则后端
-// 建快照时才发现无配置。
+// snapper binary exists but its config file is missing: must not report
+// SNAPSHOT_SNAPPER, or the backend only notices the missing config when taking
+// a snapshot.
 func TestProbeSnapperNeedsConfig(t *testing.T) {
 	resetHooks(t)
 	execLookPath = func(name string) (string, error) {
@@ -153,7 +155,7 @@ func TestProbeSnapperNeedsConfig(t *testing.T) {
 	}
 }
 
-// 二进制与配置都在时才算可用。
+// Usable only when both the binary and the config are present.
 func TestProbeSnapperNeedsBinaryAndConfig(t *testing.T) {
 	resetHooks(t)
 	execLookPath = func(name string) (string, error) {
@@ -179,7 +181,7 @@ func TestProbeSnapperNeedsBinaryAndConfig(t *testing.T) {
 	}
 }
 
-// LVM 只认"有卷组":vgs 输出非空。二进制缺失/命令失败是正常结局。
+// LVM counts only "has a volume group": non-empty vgs output. Missing binary or command failure is a normal outcome.
 func TestProbeLVMReportsVolumeGroup(t *testing.T) {
 	resetHooks(t)
 	execLookPath = func(name string) (string, error) { return "/usr/sbin/vgs", nil }
@@ -211,7 +213,7 @@ func TestProbeLVMMissingBinary(t *testing.T) {
 	}
 }
 
-// probeBtrfs 仍要能回答"这台机器的根文件系统是不是 btrfs"。
+// probeBtrfs must still answer "is this machine's root filesystem btrfs".
 func TestProbeBtrfs_DetectsSubvolume(t *testing.T) {
 	resetHooks(t)
 	execLookPath = func(name string) (string, error) {
@@ -236,7 +238,7 @@ func TestProbeBtrfs_DetectsSubvolume(t *testing.T) {
 	}
 }
 
-// probeRsync 仍要能回答"宿主的 rsync 可用吗"。
+// probeRsync must still answer "is the host's rsync usable".
 func TestProbeRsync_DetectsBinary(t *testing.T) {
 	resetHooks(t)
 	execLookPath = func(name string) (string, error) {

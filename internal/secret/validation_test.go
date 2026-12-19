@@ -1,5 +1,4 @@
-// T7 Step 5 — 真机 (real-machine) end-to-end validation of
-// the secret transaction cache.
+// Real-machine end-to-end validation of the secret transaction cache.
 //
 // Why a separate file: the brief's Step 5 wants a real exercise
 // of the security-critical cache semantics

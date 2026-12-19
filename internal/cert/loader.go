@@ -15,8 +15,8 @@
 //     set to (now + Validity + Grace), so the effective
 //     usable period is 25h. After NotAfter, Go's standard TLS
 //     verifier rejects the cert with a clear error — that is
-//     what the spec means by "daemon 应返回明确错误而非静默失败"
-//     (RF4).
+//     what the spec means by "the daemon must return a clear error
+//     rather than fail silently" (RF4).
 //   - §4.4: transport is gRPC over mTLS. ClientAuth is
 //     RequireAndVerifyClientCert; the CA pool is the agent's
 //     own CA pub key.

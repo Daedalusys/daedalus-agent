@@ -21,7 +21,7 @@ func TestDial_RejectsMissingCertMaterial(t *testing.T) {
 	cases := []struct {
 		name string
 		cfg  DialConfig
-		want string // 错误文案必须包含的字段名
+		want string // field name the error message must contain
 	}{
 		{"缺 CA", DialConfig{Addr: "127.0.0.1:9443", CertPath: "/nope.crt", KeyPath: "/nope.key"}, "CAPath"},
 		{"缺客户端证书", DialConfig{Addr: "127.0.0.1:9443", KeyPath: "/nope.key", CAPath: "/nope.ca"}, "CertPath"},
@@ -44,7 +44,7 @@ func TestDial_RejectsMissingCertMaterial(t *testing.T) {
 }
 
 func TestDial_RejectsMissingCertPaths(t *testing.T) {
-	// 三件套齐全但文件不存在:必须在 I/O 失败处停下,不得产出连接。
+	// All three cert pieces set but files missing: must stop at the I/O failure and return no connection.
 	cfg := DialConfig{
 		Addr:     "127.0.0.1:9443",
 		CertPath: filepath.Join(t.TempDir(), "absent.crt"),
@@ -83,7 +83,7 @@ func TestDialFromConfig_RejectsMissingCertPaths(t *testing.T) {
 }
 
 func TestDialFromConfig_RejectsNonHTTPSScheme(t *testing.T) {
-	// 证书路径齐全(存在性由 Endpoint 之后的校验负责),scheme 错误必须先暴露。
+	// Cert paths set (existence is checked after Endpoint); the scheme error must surface first.
 	cfg := &config.Config{
 		ControlPlaneAddr: "http://127.0.0.1:9443",
 		CertPath:         "/nope.crt", KeyPath: "/nope.key", CAPath: "/nope.ca",

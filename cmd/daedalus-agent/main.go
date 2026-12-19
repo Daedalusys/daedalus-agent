@@ -30,25 +30,26 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/toolcall"
 )
 
-// 版本自证:三个变量都由构建期 -ldflags "-X main.<name>=…" 注入,
-// 默认值是开发态语义(没有注入 = 本机构建,不是发布产物)。
+// Version self-proof: all three variables are injected at build time via
+// -ldflags "-X main.<name>=..."; the defaults mean development (no injection =
+// local build, not a release artifact).
 //
-//	version   : tag 去掉前导 v(如 0.1.0);dev 构建固定为 0.1.0-dev
-//	commit    : 构建所用的短 SHA;为空表示未注入(dev 构建)
-//	buildDate : 提交时间(RFC3339);goreleaser 的 .CommitDate 注入
+//	version   : tag without leading v (e.g. 0.1.0); dev builds stay 0.1.0-dev
+//	commit    : short SHA of the build; empty means not injected (dev build)
+//	buildDate : commit time (RFC3339); injected by goreleaser's .CommitDate
 var (
 	version   = "0.1.0-dev"
 	commit    = ""
 	buildDate = ""
 )
 
-// versionString 是版本信息的唯一出口:startup 日志 / status / version 三处
-// 共用它,避免某处漏改导致同一个二进制自报两个版本。
+// versionString is the single source for version text: startup log, status
+// and version all share it so one binary cannot report two versions.
 //
-// 契约:
-//   - dev 构建(commit 为空):原样返回 version,不追加空字段;
-//   - 发布构建:返回 "0.1.0 commit=abc1234 built=2026-11-15T04:00:00Z";
-//   - buildDate 缺失时只拼 commit,不打印 "built=" 空尾巴。
+// Contract:
+//   - dev builds (empty commit): return version verbatim, appending no empty fields;
+//   - release builds: return "0.1.0 commit=abc1234 built=2026-11-15T04:00:00Z";
+//   - when buildDate is missing, append only commit, never an empty "built=" tail.
 func versionString() string {
 	if commit == "" {
 		return version
@@ -130,9 +131,9 @@ func loadConfig(path string) (*config.Config, error) {
 // --- daemon subcommand tree -------------------------------------------------
 //
 // `daemon` with no subcommand defaults to `start` (per the brief:
-// "start (后台跑, 默认)"). Both the explicit `daemon start` and the
-// bare `daemon` invocation route through runDaemonStart so the body
-// is single-sourced.
+// "start (run in background, default)"). Both the explicit `daemon start` and
+// the bare `daemon` invocation route through runDaemonStart so the body is
+// single-sourced.
 //
 // Bare `daedalus-agent` (no subcommand) does NOT auto-start the
 // daemon: it prints help. Auto-starting a fleet agent on bare
@@ -183,9 +184,9 @@ func runDaemonStart(cmd *cobra.Command, cfgPath string) error {
 
 	d := daemon.New(cfg)
 
-	// T3 wire-in: bring up the mTLS gRPC server before the daemon's
-	// run loop blocks. The shutdown hook drains in-flight RPCs via
-	// GracefulStop on SIGTERM (still bounded by daemon.ShutdownTimeout).
+	// Bring up the mTLS gRPC server before the daemon's run loop blocks.
+	// The shutdown hook drains in-flight RPCs via GracefulStop on SIGTERM
+	// (still bounded by daemon.ShutdownTimeout).
 	rpcSrv, err := startRPCServer(cfg)
 	if err != nil {
 		return fmt.Errorf("rpc: %w", err)
@@ -238,16 +239,15 @@ func runDaemonStart(cmd *cobra.Command, cfgPath string) error {
 // a startup error — better to fail fast than to serve an
 // untrusted handshake to the control plane.
 //
-// T7: the audit chain is constructed here from cfg.DataDir (the
-// chain lives at <DataDir>/audit/chain.jsonl). It's passed to
-// the RPC server so ReportStatus can stream events from it. If
-// construction fails the agent fails to start — the audit
-// chain is mandatory for production (a silent loss of audit
-// events would be a compliance hole).
+// The audit chain is constructed here from cfg.DataDir (the chain lives at
+// <DataDir>/audit/chain.jsonl) and passed to the RPC server so ReportStatus
+// can stream events from it. If construction fails the agent fails to start:
+// the audit chain is mandatory in production, and silently losing audit
+// events would be a compliance hole.
 func startRPCServer(cfg *config.Config) (*rpc.Server, error) {
-	// Skip RPC bring-up when cert paths are unset. Production
-	// deployments always set these (T2's postinstall writes them
-	// under /var/lib/daedalus-agent/cert/); tests opt out.
+	// Skip RPC bring-up when cert paths are unset. Production deployments
+	// always set them (postinstall writes them under
+	// /var/lib/daedalus-agent/cert/); tests opt out.
 	if cfg.CAPath == "" || cfg.CertPath == "" ||
 		cfg.KeyPath == "" || cfg.CAKeyPath == "" {
 		log.Printf("rpc: cert paths unset; mTLS gRPC server disabled (development mode)")
@@ -275,16 +275,18 @@ func startRPCServer(cfg *config.Config) (*rpc.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("audit: %w", err)
 	}
-	// 远程工具白名单:策略文件配了却读不懂是部署事故,启动就报错;
-	// 没配 [remote_tools] 的节点得到空白名单,调用一律被拒。
+	// Remote tool policy: a configured policy file that cannot be parsed is a
+	// deployment incident, so fail at startup. Nodes without [remote_tools]
+	// get an empty policy and every tool call is rejected.
 	policy, err := toolcall.LoadPolicy(cfg.PolicyPath)
 	if err != nil {
 		return nil, fmt.Errorf("加载远程工具白名单: %w", err)
 	}
 	var toolCaller *toolcall.Caller
 	if cfg.PolicyPath != "" {
-		// 这里的读取只做 fail-fast;Caller 每次调用前会重读同一文件,
-		// 保证 Register 上报的 digest 与实际执行的策略始终同源。
+		// Reading here only gives fail-fast startup; before every call Caller
+		// re-reads the same file so the digest reported by Register stays in
+		// sync with the policy actually enforced.
 		toolCaller = &toolcall.Caller{
 			Policy:     policy,
 			PolicyPath: cfg.PolicyPath,
@@ -328,9 +330,8 @@ func newDaemonStatusCmd(cfgPath *string) *cobra.Command {
 			fmt.Printf("  control_plane_addr: %s\n", cfg.ControlPlaneAddr)
 			fmt.Printf("  data_dir:           %s\n", cfg.DataDir)
 			fmt.Printf("  audit_dir:          %s\n", cfg.AuditDir)
-			// T1 skeleton has no supervisor query path yet; the
-			// local process state is the closest proxy. Once T3
-			// wires the gRPC server, status will consult it.
+			// No supervisor query path exists yet; local process state is the
+			// closest proxy until status can consult it.
 			fmt.Printf("  local_state:        %s\n", daemon.StateRunning)
 			return nil
 		},
@@ -355,8 +356,8 @@ func newRegisterCmd(cfgPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "register",
 		Short: "Manually invoke Register against an endpoint serving AgentService",
-		// 用法/传输错误都不打印 usage:stdout 只留给响应 JSON,
-		// 让调用方能直接解析。
+		// Neither usage nor transport errors print usage: stdout is reserved
+		// for the response JSON so callers can parse it directly.
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := clientConfig(cmd, *cfgPath)
@@ -399,7 +400,7 @@ func newApplyCmd(cfgPath *string) *cobra.Command {
 		Short:        "Manually invoke ApplyIntent against an endpoint serving AgentService",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// 先做纯输入校验,再加载配置/建连:用法错误不应产生任何网络行为。
+			// Do pure input validation before loading config/dialing: usage errors must cause no network activity.
 			if intentID == "" {
 				return errors.New("--intent-id 必填")
 			}

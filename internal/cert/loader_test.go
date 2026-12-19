@@ -7,8 +7,9 @@
 //  2. Steady-state: valid cert exists → loader returns it as-is, no rotation.
 //  3. Rotation trigger: cert is within its rotation window → loader renews.
 //
-// RF4 (brief: "cert 过期场景, daemon 应返回明确错误而非静默失败") is
-// covered by internal/rpc/server_test.go's TestServer_ExpiredCertReturnsClearError.
+// RF4 (brief: "on cert expiry the daemon must return a clear error rather
+// than fail silently") is covered by internal/rpc/server_test.go's
+// TestServer_ExpiredCertReturnsClearError.
 // Here we only test the loader's rotation policy, not the wire protocol.
 package cert_test
 

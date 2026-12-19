@@ -38,8 +38,9 @@ func TestReportCmd_BuildsRequestAndPrintsEvents(t *testing.T) {
 	if captured.GetSinceAuditSeq() != 5 || captured.GetMaxEvents() != 100 {
 		t.Fatalf("请求 = %+v, want since=5 max=100", captured)
 	}
-	// protojson 把 64 位整数编码成 JSON 字符串(避免 JS 精度丢失),所以
-	// 断言里带引号;这是 wire 层面的既定形态,不是本命令的格式选择。
+	// protojson encodes 64-bit integers as JSON strings (to avoid JS precision
+	// loss), hence the quotes in assertions; this is the fixed wire shape, not
+	// this command's formatting choice.
 	for _, want := range []string{`"final_seq": "7"`, `"seq": "6"`, `"event_type": "apply_intent.success"`} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("stdout 缺 %q:\n%s", want, out.String())

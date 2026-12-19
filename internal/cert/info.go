@@ -35,12 +35,12 @@ type Info struct {
 	// gRPC layer converts this to Unix seconds for Register.
 	ValidUntil time.Time
 
-	// Fingerprint is the SHA-256 of the cert's DER encoding,
-	// colon-separated in the canonical "xx:xx:…:xx" form. The
-	// control plane stores this as the canonical identifier
-	// of "which key signed this cert" — when an agent
-	// re-presents after a rotation, the fingerprint changes
-	// and the control plane knows to re-validate.
+	// Fingerprint is the SHA-256 of the cert's DER encoding as
+	// lowercase hex with no separators. The control plane stores
+	// this as the canonical identifier of "which key signed this
+	// cert" — when an agent re-presents after a rotation, the
+	// fingerprint changes and the control plane knows to
+	// re-validate.
 	Fingerprint string
 }
 
@@ -69,10 +69,11 @@ func LoaderInfo(loader *Loader) (*Info, error) {
 	return parseInfoFromPEM(leafPEM)
 }
 
-// FingerprintFromFile 读取 certPath 处的叶子证书并返回其 SHA-256 指纹
-// (小写 hex,无分隔符 —— 与 Info.Fingerprint 的实际输出形式一致)。
-// 存在的意义是让"没有 Loader、只有证书路径"的调用方(如 CLI 的 Register)
-// 不必构造完整的 Loader/私钥即可取到指纹。
+// FingerprintFromFile reads the leaf cert at certPath and returns its SHA-256
+// fingerprint (lowercase hex, no separators -- matching Info.Fingerprint's
+// actual output form). It exists so callers that have a cert path but no
+// Loader (such as the CLI's Register) can obtain the fingerprint without
+// building a full Loader/private key.
 func FingerprintFromFile(certPath string) (string, error) {
 	if certPath == "" {
 		return "", errors.New("cert: FingerprintFromFile: certPath 为空")

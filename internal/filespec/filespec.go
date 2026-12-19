@@ -1,8 +1,10 @@
-// Package filespec 是 `file` intent spec_json 的单一事实源:解析、路径校验、
-// 以及"写前该给哪些路径留副本"。
+// Package filespec is the single source of truth for the `file` intent
+// spec_json: parsing, path validation, and "which paths to copy before
+// writing".
 //
-// exec 照着它落地写入,rpc 照着它决定快照源;两处各写一遍校验迟早会走偏,
-// 所以形状与规则只住在这里。
+// exec follows it to perform writes, and rpc follows it to choose snapshot
+// sources; duplicating validation in both places would drift, so shape and
+// rules live only here.
 package filespec
 
 import (
@@ -14,17 +16,17 @@ import (
 	"strings"
 )
 
-// Op 是一条 entry 的动作。第一期只做"写内容"与"改软链指向"。
+// Op is an entry's action. It only does "write content" and "repoint symlink" for now.
 type Op string
 
 const (
-	// OpWrite 写的是解析后的真实文件;软链本身不写穿。
+	// OpWrite writes the resolved real file; it does not write through a symlink.
 	OpWrite Op = "write"
-	// OpRepoint 改的是软链本身,目标是链接指向的字符串。
+	// OpRepoint changes the symlink itself; the target is the string the link points to.
 	OpRepoint Op = "repoint"
 )
 
-// Entry 是目录 spec 里的一条子路径变更。
+// Entry is one subpath change in a directory spec.
 type Entry struct {
 	Path          string
 	Op            Op
@@ -32,13 +34,14 @@ type Entry struct {
 	SymlinkTarget string
 }
 
-// Spec 是解析后的 file spec。两种形态互斥:
+// Spec is the parsed file spec. The two forms are mutually exclusive:
 //
-//   - 旧形态:Content 有值、legacy 为真,按单文件处理;
-//   - 目录形态:Entries 列出点名的子路径,target 是目录根。
+//   - legacy form: Content is set and legacy is true; treated as a single file;
+//   - directory form: Entries lists named subpaths and target is the directory root.
 //
-// legacy 用未导出字段而不是"Entries 为空"来判断:显式的空 entries 是错误,
-// 不能与旧形态混为一谈,否则一次 intent 会静默什么都不做。
+// legacy uses an unexported field rather than "Entries is empty": an explicit
+// empty entries is an error and must not be conflated with the legacy form, or
+// an intent would silently do nothing.
 type Spec struct {
 	Content string
 	Entries []Entry
@@ -46,8 +49,9 @@ type Spec struct {
 	legacy bool
 }
 
-// entryJSON 与 wire 形状一一对应。Content / SymlinkTarget 用指针是为了
-// 分清"没给"和"给了空串":write 写空文件是合法的,漏写 content 不是。
+// entryJSON maps one-to-one to the wire shape. Content / SymlinkTarget are
+// pointers to distinguish "absent" from "empty string": writing an empty file
+// is valid, omitting content is not.
 type entryJSON struct {
 	Path          string  `json:"path"`
 	Op            Op      `json:"op"`
@@ -55,19 +59,20 @@ type entryJSON struct {
 	SymlinkTarget *string `json:"symlink_target"`
 }
 
-// specJSON 是顶层 wire 形状。两个分支按"哪个字段出现"来分,而不是按
-// 值是否为空。
+// specJSON is the top-level wire shape. Branches are chosen by "which field is
+// present", not by whether values are empty.
 type specJSON struct {
 	Content *string      `json:"content"`
 	Entries *[]entryJSON `json:"entries"`
 }
 
-// Parse 解析 spec_json。兼容旧 {"content"} 形态;entries 字段出现时以它为
-// 准(旧调用方不会带这个字段)。
+// Parse parses spec_json. It is compatible with the old {"content"} shape;
+// when the entries field is present it takes precedence (old callers never
+// send it).
 func Parse(raw string) (Spec, error) {
 	var wire specJSON
 	dec := json.NewDecoder(strings.NewReader(raw))
-	// 拼错键名若被静默忽略,一次"写文件"会写成空文件而控制面以为成功。
+	// If misspelled keys were silently ignored, a "write file" could write an empty file while the control plane thinks it succeeded.
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&wire); err != nil {
 		return Spec{}, fmt.Errorf("filespec: invalid spec_json: %w", err)
@@ -94,8 +99,9 @@ func Parse(raw string) (Spec, error) {
 	return Spec{}, errors.New("filespec: spec_json has neither content nor entries")
 }
 
-// toEntry 把 wire 形状校验成内部 Entry。op 的载荷要求在这里钉死:漏了
-// 就当 spec 错误,而不是替调用方补一个默认值。
+// toEntry validates the wire shape into an internal Entry. Each op's payload
+// requirement is pinned here: a missing payload is a spec error, never patched
+// with a default on the caller's behalf.
 func (e entryJSON) toEntry() (Entry, error) {
 	if e.Path == "" {
 		return Entry{}, errors.New("path is required")
@@ -122,13 +128,15 @@ func (e entryJSON) toEntry() (Entry, error) {
 	}
 }
 
-// IsLegacy 报告这是否是旧的单文件 spec(只有 content)。
+// IsLegacy reports whether this is the old single-file spec (only content).
 func (s Spec) IsLegacy() bool { return s.legacy }
 
-// Validate 在 target 上做真实路径校验,不写任何东西。旧 spec 是单文件,
-// 目标类型与父目录由单文件写入路径自己判,这里不做目录假设。
+// Validate performs real path validation against target without writing
+// anything. A legacy spec is a single file, so the target type and parent dir
+// are judged by the single-file write path; do not assume a directory here.
 //
-// 整批先校验完:任何一条不合法都让整个 intent 拒绝,不留半截快照。
+// Validate the whole batch first: any invalid entry rejects the whole intent,
+// leaving no partial snapshot.
 func (s Spec) Validate(target string) error {
 	if s.IsLegacy() {
 		return nil
@@ -147,8 +155,9 @@ func (s Spec) Validate(target string) error {
 		return fmt.Errorf("target %q is not a directory; directory spec needs a directory root", target)
 	}
 	targetClean := filepath.Clean(target)
-	// 父目录的真实路径是边界判定的基准:target 自身可能是软链,拿未解析的
-	// 字符串做前缀比较会把 target 内的合法路径误判成越界。
+	// The parent's real path is the boundary baseline: target itself may be a
+	// symlink, and prefix-comparing unparsed strings would wrongly flag valid
+	// paths inside target as escapes.
 	targetReal, err := filepath.EvalSymlinks(targetClean)
 	if err != nil {
 		return fmt.Errorf("resolve target %q: %w", target, err)
@@ -168,10 +177,12 @@ func (s Spec) Validate(target string) error {
 		checked = append(checked, checkedEntry{index: i, clean: clean, entry: entry})
 	}
 
-	// 祖先关系必须在这里、碰文件系统之前判定,而且只看 entry 点名的相对路径:
-	// 一批里既要改目录本身(repoint 软链)、又要写该目录之下的文件时,文件落到
-	// 旧目录还是新目标取决于 entry 顺序,同一请求两种结果。同一个 A 若被写成了
-	// 普通文件,写 A 之下的子路径也不可能同时成立。fail-closed,不按顺序碰运气。
+	// Ancestor relations must be checked here, before touching the filesystem,
+	// using only the relative paths named by entries: if a batch both repoints a
+	// directory symlink and writes a file under that directory, whether the file
+	// lands in the old directory or the new target depends on entry order --
+	// one request, two outcomes. And if A is written as a regular file, writing
+	// a subpath under A cannot succeed either. Fail closed; never gamble on order.
 	for i := 0; i < len(checked); i++ {
 		for j := i + 1; j < len(checked); j++ {
 			a, b := checked[i], checked[j]
@@ -196,27 +207,28 @@ func (s Spec) Validate(target string) error {
 	return nil
 }
 
-// checkedEntry 记住 entry 在 spec 里的原始下标,报错要能用用户看到的序号定位。
+// checkedEntry remembers an entry's original index in the spec so errors can point at the index the user sees.
 type checkedEntry struct {
 	index int
 	clean string
 	entry Entry
 }
 
-// isAncestorDir 判断 a 是否是 b 的祖先目录。纯字符串比较:分隔符必须带上,
-// 否则 conf.d 会被当成 conf.d.bak 的祖先。
+// isAncestorDir reports whether a is an ancestor directory of b. Pure string
+// comparison: the separator must be included, or conf.d would look like an
+// ancestor of conf.d.bak.
 func isAncestorDir(a, b string) bool {
 	return strings.HasPrefix(b, a+string(os.PathSeparator))
 }
 
-// ancestorError 指认两条 entry 的原始 path 与下标,让用户能直接回查输入。
+// ancestorError names the two entries' original paths and indices so users can trace back to their input.
 func ancestorError(ancestor, descendant checkedEntry) error {
 	return fmt.Errorf("entries[%d] path %q is an ancestor directory of entries[%d] path %q; refusing ambiguous batch",
 		ancestor.index, ancestor.entry.Path, descendant.index, descendant.entry.Path)
 }
 
-// validatePathShape 挡住形状层面的越界:绝对路径、空路径、清理后仍是
-// . 或 ..、以及拼出 target 之外的路径。
+// validatePathShape blocks shape-level escapes: absolute paths, empty paths,
+// paths that still clean to . or .., and paths that join outside target.
 func validatePathShape(targetClean, path string) (string, error) {
 	if path == "" {
 		return "", errors.New("filespec: entry path is empty")
@@ -229,18 +241,21 @@ func validatePathShape(targetClean, path string) (string, error) {
 		return "", fmt.Errorf("entry path %q does not name a subpath", path)
 	}
 	full := filepath.Join(targetClean, clean)
-	// 前缀必须带分隔符:否则 /etc/nginx-evil 会被当成 /etc/nginx 之下。
+	// The prefix must include the separator; otherwise /etc/nginx-evil would count as under /etc/nginx.
 	if !strings.HasPrefix(full, targetClean+string(os.PathSeparator)) {
 		return "", fmt.Errorf("entry path %q escapes target %q", path, targetClean)
 	}
 	return clean, nil
 }
 
-// validateParent 要求父目录已存在,且解析软链后仍在 target 真实路径之内。
+// validateParent requires the parent directory to exist and, after resolving
+// symlinks, to remain inside target's real path.
 //
-// 不建父目录:建目录是另一件事,隐式创建会让一次"写文件"顺手改掉目录树。
-// 父目录是软链且指向 target 之外时整批拒绝 —— 顺着它写会把文件落到别处,
-// 快照也存不到该写的地方。
+// It never creates parents: creating directories is a separate operation, and
+// implicit creation would let a "write file" alter the directory tree. If the
+// parent is a symlink pointing outside target, reject the whole batch --
+// writing through it would land the file elsewhere and the snapshot would not
+// capture the place that should have been written.
 func validateParent(targetReal, full string) error {
 	parent := filepath.Dir(full)
 	pfi, err := os.Stat(parent)
@@ -260,14 +275,17 @@ func validateParent(targetReal, full string) error {
 	return nil
 }
 
-// validateFinal 拦住会写穿/改错对象的目标类型:
+// validateFinal rejects target types that would write through or mutate the
+// wrong object:
 //
-//   - write 的最终组件必须是普通文件;软链会写到链接指向的别处,目录不是文件。
-//   - repoint 的最终组件必须是软链;把普通文件换成链接是另一种变更。
+//   - write's final component must be a regular file; a symlink would write
+//     elsewhere through the link, and a directory is not a file.
+//   - repoint's final component must be a symlink; replacing a regular file
+//     with a link is a different kind of change.
 func validateFinal(full string, entry Entry) error {
 	fi, err := os.Lstat(full)
 	if errors.Is(err, os.ErrNotExist) {
-		// 不存在是合法的:write 新建文件,repoint 新建链接。
+		// Absence is legal: write creates a file and repoint creates a link.
 		return nil
 	}
 	if err != nil {
@@ -289,8 +307,8 @@ func validateFinal(full string, entry Entry) error {
 	return nil
 }
 
-// SnapshotPaths 返回写前需要留副本的绝对路径。旧 spec 的快照源就是 target
-// 本身,与 tx 的默认行为一致。
+// SnapshotPaths returns the absolute paths that need copies before writing. A
+// legacy spec's snapshot source is target itself, matching tx's default.
 func (s Spec) SnapshotPaths(target string) []string {
 	if s.IsLegacy() {
 		return []string{target}
