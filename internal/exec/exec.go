@@ -1,23 +1,22 @@
-// Package exec 是 daedalus-agent 的 intent 执行器:把控制面下发的
-// ApplyIntent 真正落到宿主上。
+// Package exec is the daedalus-agent intent executor: it applies control-plane
+// ApplyIntent requests to the host.
 //
-// 定位:internal/tx 的事务状态机在 pre-snapshot 与回滚之间要调一个
-// apply 步骤;本包的 Apply 就是那个步骤的生产实现(替换早先只打日志
-// 却回报 SUCCESS 的 applyStub)。分派按 intent.Kind 查表,命中则交给
-// 对应执行器,未命中一律拒绝。
+// Role: internal/tx's transaction state machine needs an apply step between pre-snapshot and rollback;
+// this package's Apply is the production implementation of that step, replacing the earlier logging stub
+// that reported SUCCESS. Dispatch looks up intent.Kind in a table, hands hits to the matching executor, and rejects misses.
 //
-// 三条硬约束(计划 Global Constraints):
+// Three hard constraints:
 //
-//   - fail-closed:无法判定的 kind 不得猜。查不到执行器即返回
-//     ErrUnsupportedKind,绝不回 SUCCESS。
-//   - 尊重 ctx.Done():执行器里所有外部命令都经 runCmd(ctx, ...) 起,
-//     ctx 取消即中止;半成品不得当成功。
-//   - 不旁路宿主:package.set 调宿主包管理器(apt-get / dnf),
-//     file.set 走宿主文件系统,service.set 走 systemctl。
+//   - fail-closed: never guess an undecidable kind. A missing executor returns
+//     ErrUnsupportedKind and never SUCCESS.
+//   - Respect ctx.Done(): every external command in executors starts via runCmd(ctx, ...);
+//     cancellation aborts, and partial work is never reported as success.
+//   - Do not bypass the host: package.set calls the host package manager (apt-get / dnf),
+//     file.set uses the host filesystem, service.set uses systemctl.
 //
-// 错误分类决定控制面行为:ErrTransient 会被自动重试(上限 3 次),
-// ErrPersistent 不会。因此"包名不存在"必须 Persistent,"锁被占/网络
-// 抖动"才是 Transient。判定不清楚时按 Persistent(不可重试)处理。
+// Error classification drives control-plane behavior: ErrTransient is retried automatically (up to 3 times),
+// ErrPersistent is not. So "package not found" must be Persistent, while "lock held / network
+// blip" is Transient. When classification is unclear, use Persistent (no retry).
 package exec
 
 import (
@@ -35,54 +34,54 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// 错误哨兵。执行器用 %w 包装底层原因,调用方(tx / rpc)用 errors.Is 判定
-// 可重试性;tx 会据此选择 TRANSIENT_FAILURE / PERSISTENT_FAILURE。
+// Error sentinels. Executors wrap underlying causes with %w; callers (tx / rpc) use errors.Is to determine
+// retryability, and tx chooses TRANSIENT_FAILURE / PERSISTENT_FAILURE accordingly.
 var (
-	// ErrTransient 表示失败可能是暂时的(包管理器锁被占、网络抖动),
-	// 控制面可以自动重试。
+	// ErrTransient means the failure may be temporary (package manager lock held, network blip),
+	// and the control plane may retry automatically.
 	ErrTransient = errors.New("exec: transient failure")
-	// ErrPersistent 表示失败不是重试能解决的(包/单元不存在、依赖冲突、
-	// 权限不足),控制面不得自动重试。
+	// ErrPersistent means retrying will not help (package/unit missing, dependency conflict,
+	// insufficient permission); the control plane must not retry automatically.
 	ErrPersistent = errors.New("exec: persistent failure")
-	// ErrUnsupportedKind 表示该 kind 没有注册执行器。fail-closed:
-	// 不猜、不静默成功。
+	// ErrUnsupportedKind means no executor is registered for the kind. Fail closed:
+	// never guess, never silently succeed.
 	ErrUnsupportedKind = errors.New("exec: unsupported intent kind")
 )
 
-// Executor 是单一 kind 的执行器。实现必须尊重 ctx.Done(),并且幂等:
-// 同一 intent 重复投递(控制面无重试上限的边界)不得产生副作用叠加。
+// Executor handles a single kind. Implementations must respect ctx.Done() and be idempotent:
+// repeated delivery of the same intent must not stack side effects.
 type Executor interface {
 	Apply(ctx context.Context, intent *agentv1.ApplyIntentRequest) error
 }
 
-// HandleProvider 是可选接口:执行器实现它,即可在 apply 之后回传回滚句柄。
+// HandleProvider is optional: an executor implementing it can report a rollback handle after apply.
 //
-// 可选而非必备:file 的回滚点是内建 copy,不产句柄;没实现的 kind 一律
-// 空句柄,控制面对高危变更据此拒绝(fail-closed)。
+// Optional rather than mandatory: file rollback uses the built-in copy backend and emits no handle; kinds
+// that do not implement it return an empty handle, and the control plane rejects high-risk changes on that basis (fail closed).
 //
-// 实现可能在 Apply 期间就把素材攒好了(service 的前置状态只能在 apply 前
-// 读),ApplyWithHandle 用同一个 ctx 把素材递过来。
+// An implementation may prepare material during Apply (service's prior state can only be
+// read before apply); ApplyWithHandle passes that material through the same ctx.
 type HandleProvider interface {
 	RollbackHandle(ctx context.Context, intent *agentv1.ApplyIntentRequest) (string, error)
 }
 
-// ApplyFunc 与 tx.ApplyFunc 同签名,便于直接作为 tx.New 的 apply 步骤传入。
+// ApplyFunc has the same signature as tx.ApplyFunc, so it can be passed directly as tx.New's apply step.
 type ApplyFunc func(ctx context.Context, intent *agentv1.ApplyIntentRequest) error
 
-// registry 保存 kind → 执行器的映射。写入只发生在启动期的 registerAll
-// (经 registerOnce)与测试的显式 Register;读取发生在每次 Apply。用
-// RWMutex 是因为 gRPC 服务端会并发处理多个 ApplyIntent。
+// registry maps kind -> executor. Writes happen only during startup registerAll
+// (through registerOnce) and explicit test Register calls; reads happen on every Apply.
+// RWMutex is used because the gRPC server handles several ApplyIntent calls concurrently.
 var (
 	registryMu sync.RWMutex
 	registry   = map[string]Executor{}
-	// registerOnce 保证 registerAll 只跑一次。生产上 Apply 是唯一入口,
-	// 首次调用即完成注册;这样调用方不需要记得先做初始化。
+	// registerOnce ensures registerAll runs once. Apply is the only production entry point,
+	// so the first call performs registration; callers need not remember to initialize first.
 	registerOnce sync.Once
 )
 
-// Register 登记一个执行器。kind 为空或重复注册会 panic —— 这是编程错误
-// (注册表是启动期构建的静态结构),早失败比运行到一个谁也不认识的 kind
-// 更安全。测试也可用它注入 fake。
+// Register registers an executor. An empty kind or duplicate registration panics — that is a programming error
+// (the registry is a static startup-built structure), and failing early beats running into a kind nobody
+// recognizes. Tests can use it to inject fakes.
 func Register(kind string, e Executor) {
 	if kind == "" {
 		panic("exec: Register with empty kind")
@@ -98,22 +97,21 @@ func Register(kind string, e Executor) {
 	registry[kind] = e
 }
 
-// registerAll 登记所有生产执行器。在 init() 与显式函数之间选了**显式**:
-// 注册顺序确定、可测、无 init 顺序陷阱。
+// registerAll registers every production executor. Chose **explicit** over init():
+// deterministic registration order, testable, no init-order traps.
 //
-// 键是**资源 kind**(objectmodel.Kind):控制面把 Intent.Kind 原样发上
-// wire,`package.set` / `service.set` 只是 core 风险判定表内部的适配器名,
-// 不会出现在这里。`package` / `service` / `file` 各对应一个执行器;未登记的
-// kind 由 Apply 统一按 ErrUnsupportedKind 拒绝(fail-closed)。
+// The key is **resource kind** (objectmodel.Kind): the control plane sends Intent.Kind verbatim on the
+// wire; `package.set` / `service.set` are only adapter names inside core's risk table and
+// never appear here. `package` / `service` / `file` each have one executor; unregistered
+// kinds are rejected uniformly by Apply with ErrUnsupportedKind (fail closed).
 //
-// 各执行器文件各自往这里追加一行注册。
+// Each executor file appends one registration line here.
 func registerAll() {
 	Register(kindPackage, packageExecutor{})
 	Register(kindService, serviceExecutor{})
 	Register(kindFile, fileExecutor{})
 }
 
-// lookup 返回 kind 对应的执行器。第二个返回值为 false 表示未注册。
 func lookup(kind string) (Executor, bool) {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
@@ -121,19 +119,18 @@ func lookup(kind string) (Executor, bool) {
 	return e, ok
 }
 
-// Apply 是 intent 的分派入口(只要结局,不要句柄)。句柄版见 ApplyWithHandle
-// —— 生产路径(tx)用的是后者;这个包装留给只需要错误的地方与测试。
+// Apply is the intent dispatch entry point (outcome only, no handle). See ApplyWithHandle for the handle
+// version — production (tx) uses that; this wrapper is for error-only callers and tests.
 func Apply(ctx context.Context, intent *agentv1.ApplyIntentRequest) error {
 	_, err := ApplyWithHandle(ctx, intent)
 	return err
 }
 
-// ApplyWithHandle 是 Apply 的加长版:除了 apply 的结局,还回传可持久引用的
-// 回滚句柄。
+// ApplyWithHandle is Apply plus the persistently referenceable rollback handle.
 //
-// 句柄捕获失败**不改变 apply 的结局**:变更已经落在宿主上了,把它报成失败
-// 只会让控制面去重试一个已经生效的变更。失败时返回空句柄 + nil,由上层按
-// "没有回滚锚点"处理(写链 + 高危拒绝)。
+// Handle capture failure **does not change the apply outcome**: the change is already on the host;
+// reporting a failure would only make the control plane retry an already-applied change. On failure it returns an empty handle + nil, and upper layers
+// treat it as "no rollback anchor" (audit chain + high-risk rejection).
 func ApplyWithHandle(ctx context.Context, intent *agentv1.ApplyIntentRequest) (string, error) {
 	if intent == nil {
 		return "", fmt.Errorf("%w: nil intent", ErrUnsupportedKind)
@@ -141,11 +138,11 @@ func ApplyWithHandle(ctx context.Context, intent *agentv1.ApplyIntentRequest) (s
 	registerOnce.Do(registerAll)
 	e, ok := lookup(intent.Kind)
 	if !ok {
-		// 不猜:控制面发了本 agent 不认识的 kind,重试也不会变好。
+		// No guessing: the control plane sent a kind this agent does not recognize; retrying will not help.
 		return "", fmt.Errorf("%w: %q", ErrUnsupportedKind, intent.Kind)
 	}
 
-	// 收集器必须在 Apply 之前挂上:service 的前置状态只能在那时读到。
+	// The collector must be attached before Apply: service's prior state can only be read then.
 	ctx = withCollector(ctx, newHandleCollector())
 
 	if err := e.Apply(ctx, intent); err != nil {
@@ -165,9 +162,9 @@ func ApplyWithHandle(ctx context.Context, intent *agentv1.ApplyIntentRequest) (s
 	return handle, nil
 }
 
-// classifyExecError 给执行器错误兜底分类。执行器契约:失败必须可分类,否则
-// 控制面不知道要不要重试。漏裹哨兵的实现一律按不可重试处理 —— 这里在
-// **分派边界**兜底,免得依赖上层(如 tx)的默认分流恰好选对方向。
+// classifyExecError provides fallback classification for executor errors. Executor contract: failures must be classifiable; otherwise
+// the control plane does not know whether to retry. Implementations that forget to wrap a sentinel are treated as non-retryable — this is
+// the **dispatch boundary** fallback, so it does not rely on upper layers (e.g. tx) happening to default in the right direction.
 func classifyExecError(err error) error {
 	if classifyable(err) {
 		return err
@@ -175,19 +172,19 @@ func classifyExecError(err error) error {
 	return fmt.Errorf("%w: executor returned an unclassified error: %v", ErrPersistent, err)
 }
 
-// HandleCapable 报告该 kind 是否可能产出回滚句柄。
+// HandleCapable reports whether the kind may produce a rollback handle.
 //
-// 控制面与审计据此区分「空句柄是异常」与「这个 kind 本来就没有句柄」。
+// The control plane and audit use this to distinguish "an empty handle is an anomaly" from "this kind has no handle anyway".
 //
-// 唯一的表在 SDK 的 objectmodel.HasRollbackHandle —— 控制面准入用的是同一张
-// (objectmodel.AdmitsHighRisk)。两边各写一份就会漂移:真机验收撞到过控制面
-// 按 kind==file 判、把 package 高危全挡在门外,而本侧其实收得下。
+// The only table is SDK's objectmodel.HasRollbackHandle — control-plane admission uses the same one
+// (objectmodel.AdmitsHighRisk). Two copies would drift: real-machine acceptance caught the control plane
+// checking kind==file, blocking all high-risk package changes that this side can actually handle.
 func HandleCapable(kind string) bool {
 	return objectmodel.HasRollbackHandle(objectmodel.Kind(kind))
 }
 
-// classifyable 报告 err 是否已经带上可重试性(或本身就是 ctx 取消,由上层
-// 按取消语义处理)。
+// classifyable reports whether err already carries retryability (or is a ctx cancellation, handled by upper layers
+// according to cancellation semantics).
 func classifyable(err error) bool {
 	return errors.Is(err, ErrTransient) ||
 		errors.Is(err, ErrPersistent) ||
@@ -196,21 +193,21 @@ func classifyable(err error) bool {
 		errors.Is(err, context.DeadlineExceeded)
 }
 
-// cmdRunner 是所有执行器调用外部命令的唯一注入缝。返回合并后的
-// stdout+stderr 与退出错误:执行器的错误分类要看管理器输出里的字句,
-// 故必须拿到输出。测试替换它,以免起真实进程或碰真实宿主。
+// cmdRunner is the sole injection seam through which all executors invoke external commands. Returns combined
+// stdout+stderr and the exit error: executor classification reads words in manager output, so it must get
+// output. Tests replace it to avoid starting real processes or touching a real host.
 type cmdRunner func(ctx context.Context, name string, args ...string) (string, error)
 
-// runCmd 是 production 实现:exec.CommandContext 保证 ctx 取消时进程被
-// 杀,命令因此天然尊重 ctx.Done()。
+// runCmd is the production implementation: exec.CommandContext kills the process on ctx cancellation,
+// so commands naturally respect ctx.Done().
 var runCmd cmdRunner = runCmdProduction
 
-// runCmdProduction 起一条真实命令并合并输出。
+// runCmdProduction starts a real command and combines output.
 //
-// 环境里固定 LC_ALL=C:执行器解析的是包管理器的英文键与英文错误字句
-// (dnf 的 "Begin time"、apt 的 "Start time"、错误分类词表),宿主 locale
-// 会把它们翻掉 —— 中文宿主机上 "Begin time" 是 "起始时间",按英文字面
-// 匹配的解析会整条失效。
+// The environment fixes LC_ALL=C: executors parse package managers' English keys and English error text
+// (dnf's "Begin time", apt's "Start time", error classification vocabulary); host locale
+// would translate them — on a Chinese host the key is translated, and literal English
+// matching would fail entirely.
 func runCmdProduction(ctx context.Context, name string, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	c.Env = forceCLocale(os.Environ())
@@ -221,19 +218,18 @@ func runCmdProduction(ctx context.Context, name string, args ...string) (string,
 	return buf.String(), err
 }
 
-// cmdRunnerInDir 是"在指定工作目录里跑命令"的注入缝。与 cmdRunner 同形,
-// 只多一个工作目录参数。
+// cmdRunnerInDir is the injection seam for running a command in a given working directory. Same shape as cmdRunner,
+// with one extra working-directory argument.
 type cmdRunnerInDir func(ctx context.Context, dir, name string, args ...string) (string, error)
 
-// runCmdInDir 是 production 实现:与 runCmd 同形(合并 stdout+stderr、固定
-// LC_ALL=C、exec.CommandContext 尊重 ctx 取消),只是把工作目录钉在 dir 上。
+// runCmdInDir is the production implementation: same shape as runCmd (combined stdout+stderr, fixed
+// LC_ALL=C, exec.CommandContext respects ctx cancellation), except the working directory is pinned to dir.
 //
-// 为什么要单开一条缝:apt-get download 会把包文件下载到**当前工作目录**,
-// 落点体检必须把它关进临时目录里 —— 不然包文件会掉在 agent 的工作目录上。
-// 复用 runCmd 就没法指定这个目录。
+// Why a separate seam: apt-get download writes package files to the **current working directory**;
+// landing checks must confine it to a temporary directory — otherwise package files land in the agent's working directory.
+// Reusing runCmd cannot specify that directory.
 var runCmdInDir cmdRunnerInDir = runCmdInDirProduction
 
-// runCmdInDirProduction 在 dir 下起一条真实命令并合并输出。
 func runCmdInDirProduction(ctx context.Context, dir, name string, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir = dir
@@ -245,10 +241,10 @@ func runCmdInDirProduction(ctx context.Context, dir, name string, args ...string
 	return buf.String(), err
 }
 
-// forceCLocale 把 LC_ALL=C 放进环境,并删掉继承来的 LC_ALL。
+// forceCLocale puts LC_ALL=C into env and removes inherited LC_ALL.
 //
-// 为什么删而不是直接 append:execve 允许重复项,而 getenv 返回**第一个**
-// 匹配项 —— 继承的 LC_ALL 若排在前面,追加的 C 根本不会生效。
+// Why remove rather than append: execve allows duplicates, and getenv returns the **first**
+// match — if inherited LC_ALL comes first, the appended C never takes effect.
 func forceCLocale(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
@@ -260,8 +256,8 @@ func forceCLocale(env []string) []string {
 	return append(out, "LC_ALL=C")
 }
 
-// fileExists 是宿主能力探测的注入缝(os.Stat 语义)。测试替换它来模造
-// "宿主上有 apt-get / dnf / systemctl / snapper" 等条件。
+// fileExists is the injection seam for host capability probes (os.Stat semantics). Tests replace it to simulate
+// "host has apt-get / dnf / systemctl / snapper", etc.
 var fileExists = func(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil

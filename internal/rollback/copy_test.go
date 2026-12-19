@@ -67,8 +67,8 @@ func TestCopyBackend_RejectsDirectory(t *testing.T) {
 	}
 }
 
-// 符号链接不是普通文件:快照它等于给了一条指向别处的路径,还原时会把
-// 内容写到链接指向的目标上。与 file 执行器同款 fail-closed(D6)。
+// A symlink is not a regular file: snapshotting it gives a path pointing elsewhere, and restore would write
+// contents to the link target. Same fail-closed rule as the file executor.
 func TestCopyBackend_RejectsSymlinkSource(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.conf")
@@ -85,8 +85,8 @@ func TestCopyBackend_RejectsSymlinkSource(t *testing.T) {
 	}
 }
 
-// 还原目标若已被换成符号链接,写回去会穿透链接改到别处的文件上 ——
-// 快照与还原之间的时间窗足够换掉一个链接。拒绝,不做穿透写。
+// If the restore target has been swapped for a symlink, writing back would follow the link and change another file —
+// the window between snapshot and restore is long enough to swap a link. Reject; never write through.
 func TestCopyBackend_RestoreRejectsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "f.conf")
@@ -122,8 +122,8 @@ func TestCopyBackend_RestoreRejectsSymlinkTarget(t *testing.T) {
 	}
 }
 
-// 属主与 mtime 是还原的一部分:内容对了但属主变了,等于换了个用户身份
-// 在跑这份配置。chown 失败必须报错(非 root 下改不了属主),不得静默跳过。
+// Owner and mtime are part of restore: the same content under a different owner means the configuration runs
+// under a different user identity. chown failure must be an error (non-root cannot change owner), never silently skipped.
 func TestCopyBackend_PreservesOwnerAndMtime(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "f.conf")
@@ -163,7 +163,7 @@ func TestCopyBackend_PreservesOwnerAndMtime(t *testing.T) {
 		t.Errorf("快照 mtime = %v, want %v", snapInfo.ModTime(), stamp)
 	}
 
-	// 还原后属主与 mtime 同样要跟着回去。
+	// After restore, owner and mtime must come back too.
 	if err := os.WriteFile(src, []byte("v2"), 0o600); err != nil {
 		t.Fatal(err)
 	}

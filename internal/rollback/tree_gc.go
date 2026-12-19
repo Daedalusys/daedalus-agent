@@ -17,14 +17,14 @@ import (
 // their objects are gone, so an object a kept manifest still references is
 // never removed.
 
-// GC 按保留策略清理快照集合:
+// GC prunes snapshot sets according to retention policy:
 //
-//  1. 先按 created_at 删到只剩 maxSets 个;
-//  2. 再按总字节上限删最旧的;
-//  3. 最后清掉保留集合里没被 manifest 引用的孤儿 object。
+//  1. First delete by created_at until only maxSets remain;
+//  2. Then delete the oldest by total byte limit;
+//  3. Finally remove orphan objects in retained sets not referenced by any manifest.
 //
-// 第 3 步放在最后:前两步删掉的集合已经带走了它们的对象,剩下的集合里
-// 仍被引用的 sha256 一个都不能动,否则那份快照就还原不了。
+// Step 3 comes last: sets deleted in the first two steps already took their objects with them; every sha256 still
+// referenced by a remaining set must stay untouched, or that snapshot could not be restored.
 func (t *TreeBackend) GC(maxSets int, maxBytes int64) error {
 	if t.dataDir == "" {
 		return errors.New("rollback: tree backend has no data dir; cannot run GC")
@@ -43,7 +43,7 @@ func (t *TreeBackend) GC(maxSets int, maxBytes int64) error {
 
 	var sets []treeSnapshotSet
 	for _, de := range dirEntries {
-		// 只认有 manifest 的目录:旧单文件快照(.snap)不归这里管。
+		// Only directories with a manifest count: old single-file snapshots (.snap) are not handled here.
 		if !de.IsDir() {
 			continue
 		}
@@ -55,8 +55,8 @@ func (t *TreeBackend) GC(maxSets int, maxBytes int64) error {
 		}
 		created, err := time.Parse(time.RFC3339Nano, m.CreatedAt)
 		if err != nil {
-			// 时间解析不了就按最旧处理:宁可多删,也别让一个坏 manifest
-			// 永久占住保留名额。
+			// If the timestamp cannot be parsed, treat it as oldest: delete more rather than let a broken manifest
+			// occupy a retention slot forever.
 			created = time.Time{}
 		}
 		sets = append(sets, treeSnapshotSet{dir: dir, created: created, size: dirSize(dir)})
@@ -80,8 +80,8 @@ func (t *TreeBackend) GC(maxSets int, maxBytes int64) error {
 		total -= remaining[0].size
 		remaining = remaining[1:]
 	}
-	// 字节上限是软上限:至少留最新那份。它可能就是正在执行的这条 intent
-	// 的还原点,删掉等于让它没有退路。
+	// The byte limit is soft: keep at least the newest set. It may be the restore point of the intent currently executing,
+	// and deleting it would leave the intent with no way back.
 	for total > maxBytes && len(remaining) > 1 {
 		if err := removeSet(remaining[0]); err != nil {
 			return err
@@ -98,7 +98,7 @@ func (t *TreeBackend) GC(maxSets int, maxBytes int64) error {
 	return nil
 }
 
-// treeSnapshotSet 是 GC 的候选单位。
+// treeSnapshotSet is the GC candidate unit.
 type treeSnapshotSet struct {
 	dir     string
 	created time.Time
@@ -112,7 +112,7 @@ func removeSet(s treeSnapshotSet) error {
 	return nil
 }
 
-// sweepObjects 删掉集合里没被 manifest 引用的 object。
+// sweepObjects removes objects in the set not referenced by any manifest.
 func sweepObjects(snapshotDir string) error {
 	m, err := loadManifest(snapshotDir)
 	if err != nil {
@@ -146,7 +146,7 @@ func sweepObjects(snapshotDir string) error {
 	return nil
 }
 
-// dirSize 统计一个快照集合占用的字节数(含 manifest,口径简单可预期)。
+// dirSize counts bytes used by a snapshot set (including the manifest; simple and predictable accounting).
 func dirSize(dir string) int64 {
 	var total int64
 	filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {

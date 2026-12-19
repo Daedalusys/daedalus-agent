@@ -11,28 +11,28 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// package.set 的 kind 字符串。上线的是**资源 kind**(objectmodel.Kind
-// 的 "package"),不是 core 风险判定表内部用的适配器名 "package.set":
-// core 的调度器发的是 string(Intent.Kind),适配器名不上 wire。
+// kind string for package.set. The shipped value is the **resource kind** (objectmodel.Kind's
+// "package"), not the adapter name "package.set" used inside core's risk table:
+// core's scheduler sends string(Intent.Kind), and adapter names do not travel on the wire.
 const kindPackage = "package"
 
-// package.set 的 desired_state 冻结三值。表外值一律拒绝(见
-// packageDesiredState),与 core 侧 daedalus-tx 的 packageSetVerbs 同集。
+// desired_state freezes to three values for package.set. Values outside the table are rejected (see
+// packageDesiredState), matching core's daedalus-tx packageSetVerbs set.
 const (
 	statePresent = "present"
 	stateAbsent  = "absent"
 	stateLatest  = "latest"
 )
 
-// hostManager 描述宿主的包管理器。
+// hostManager describes the host's package manager.
 type hostManager struct {
 	name string // "apt" | "dnf"
 	bin  string // /usr/bin/apt-get | /usr/bin/dnf
 }
 
-// detectHostManager 按宿主既有的包管理器选路:apt-get 优先,其次 dnf,
-// 都没有则不可重试地拒绝 —— 不猜、不在 Ubuntu 上模拟 dnf(计划
-// Global Constraints:不旁路宿主)。
+// detectHostManager selects by the host's existing package manager: apt-get first, then dnf;
+// neither means rejecting non-retryably — no guessing, no emulating dnf on Ubuntu (do not
+// bypass the host).
 func detectHostManager() (hostManager, error) {
 	if fileExists("/usr/bin/apt-get") {
 		return hostManager{name: "apt", bin: "/usr/bin/apt-get"}, nil
@@ -43,26 +43,26 @@ func detectHostManager() (hostManager, error) {
 	return hostManager{}, fmt.Errorf("%w: no host package manager found (need /usr/bin/apt-get or /usr/bin/dnf)", ErrPersistent)
 }
 
-// packageSpec 是 package.set 的 SpecJson schema。Version 是控制面 spec 里
-// 已有的键(常带版本诉求),显式声明以免被 DisallowUnknownFields 连坐拒掉。
+// packageSpec is the SpecJson schema for package.set. Version is a key already present in the control-plane spec
+// (often carries a version requirement); declare it explicitly so DisallowUnknownFields does not reject it as unknown.
 //
-// 口径 C:Version 不是安装指令 —— 它不换源、不降级、不改 apt/dnf 的安装
-// 参数;它只是"我要的那个版本"的声明,apply 之后拿实际版本对一下(见
-// verifyPackageVersion)。
+// Policy C: Version is not an install directive — it does not switch repos, downgrade, or change apt/dnf install
+// arguments; it is only a declaration of "the version I want", checked against the actual version after apply (see
+// verifyPackageVersion).
 type packageSpec struct {
 	DesiredState string `json:"desired_state"`
 	Version      string `json:"version"`
 }
 
-// parsePackageSpec 解析并校验 spec_json,同时给出 desired_state 与声明版本。
+// parsePackageSpec parses and validates spec_json, returning desired_state and the declared version.
 //
-// 未声明 desired_state 时按 present 处理:v1 的冻结三值里 present 是 package
-// 意图的自然默认("把这个包装上"),而控制面 Plan 层的 Intent.Target 已带包名、
-// Spec 可只给 version。显式写了表外值则拒绝 —— 那才是"无法判定"。
+// If desired_state is omitted, treat it as present: among v1's frozen three values, present is the natural default for a package
+// intent ("install this package"), and the control plane Plan layer's Intent.Target already carries the package name, so
+// Spec may only give version. An explicit value outside the table is rejected — that is "undecidable".
 //
-// 未知键一律拒:拼错的 desired_stat 若被忽略,会静默落进上面的 present
-// 默认 —— 一个本意"卸载"的意图被翻成"安装",且没有任何报错。这是全部分支
-// 里唯一朝更危险方向默认的一条,必须堵死。
+// Reject unknown keys: if a misspelled desired_stat were ignored, it would silently fall into the present
+// default — an intent meant to "uninstall" turned into "install" with no error. This is the only branch
+// that defaults in the more dangerous direction and must be closed.
 func parsePackageSpec(specJSON string) (packageSpec, error) {
 	raw := strings.TrimSpace(specJSON)
 	if raw == "" || raw == "null" {
@@ -84,12 +84,12 @@ func parsePackageSpec(specJSON string) (packageSpec, error) {
 	return spec, nil
 }
 
-// sanitizePackageName 是包名门的唯一出口。字符集走 SDK 的
-// pkgquery.IsValidPackageName(单一事实源,绝不内联白名单 regex 副本),
-// 再补三条 post-check:字符类允许 '.',光靠它会放过 "a..b" 路径回溯与
-// ".hidden" 隐藏文件语义;'/' 与 '\' 显式钉住路径分隔符;'*' 在 set 域
-// 会变成批量变更(dnf/apt 的 glob 展开),违背 v1 单段精确语义。
-// 错误串与 core 侧 daedalus-tx 的 sanitizePackageName 逐字一致。
+// sanitizePackageName is the only exit for package-name validation. Character set comes from SDK's
+// pkgquery.IsValidPackageName (single source of truth; never inline a copy of the whitelist regex),
+// plus three post-checks: the character class allows '.', which alone would let "a..b" path traversal and
+// ".hidden" hidden-file semantics through; explicitly block '/' and '\' path separators; '*' in set scope
+// would become a batch change (dnf/apt glob expansion), violating v1 single-segment exact semantics.
+// Error strings match core's daedalus-tx sanitizePackageName verbatim.
 func sanitizePackageName(name string) error {
 	if !pkgquery.IsValidPackageName(name) {
 		return fmt.Errorf("invalid package name: %q", name)
@@ -103,17 +103,17 @@ func sanitizePackageName(name string) error {
 	return nil
 }
 
-// packageExecutor 实现 package.set。无状态,可复用。
+// packageExecutor implements package.set. Stateless and reusable.
 type packageExecutor struct{}
 
-// Apply 把 package.set 落到宿主包管理器上。
+// Apply applies package.set to the host package manager.
 //
-// 幂等:先观测当前是否已装,已到位即 no-op。这样同一 intent 重复投递
-// (控制面无重试上限的边界)不会叠加副作用。
+// Idempotent: observe whether it is already installed first, and no-op when already in desired state. Thus repeated delivery of the same intent
+// (control plane has no retry limit) does not stack side effects.
 //
-// 版本声明(口径 C)在 apply 之后核对,no-op 路径同样核对:同一 intent
-// 重复投递因此结论恒定 —— 不会第一次报版本不符、第二次因为"已装"就翻成
-// 成功。
+// Version declaration (Policy C) is checked after apply, including the no-op path: repeated delivery of the same intent
+// therefore gives a constant result — it will not report mismatch the first time and then flip to
+// success because "already installed".
 func (packageExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentRequest) error {
 	name := intent.Target
 	if err := sanitizePackageName(name); err != nil {
@@ -140,8 +140,8 @@ func (packageExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReq
 			verb = "install"
 		}
 	case stateLatest:
-		// 已装则升级,未装则装到最新(apt 的 install 本身就取最新;
-		// dnf 的 upgrade 对未装包会报错,故分流)。
+		// If installed, upgrade; if not, install latest (apt's install itself gets latest;
+		// dnf's upgrade errors on an uninstalled package, so branch).
 		if installed {
 			verb = "upgrade"
 		} else {
@@ -153,34 +153,34 @@ func (packageExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReq
 		}
 		verb = "remove"
 	default:
-		// 防御性兜底:parsePackageSpec 已拒过表外值,这里不可达。
+		// Defensive fallback: parsePackageSpec already rejected out-of-table values, so this is unreachable.
 		return fmt.Errorf("%w: unknown desired_state %q", ErrPersistent, spec.DesiredState)
 	}
 
-	// 落点体检:低危包若会落到要害路径(/boot、内核模块、固件、init),
-	// 装之前就拒绝 —— 而不是等它把内核/固件装上去、失败再被自动重试。
+	// Landing check: if a low-risk package would land on critical paths (/boot, kernel modules, firmware, init),
+	// reject before installing — rather than letting it install a kernel/firmware, fail, and then be retried automatically.
 	//
-	// 生效条件(三条都必须满足):
-	//   - 这次真会往磁盘放文件(install / upgrade)。已到位(present + 已装 →
-	//     verb 为空)是 no-op:什么都没放,判成失败会打掉"已到位即 no-op"的
-	//     幂等语义;remove 只删不加,同理不查。
-	//   - desired_state != absent:与上一条同向,显式写出来免得改 verb 时漏掉。
-	//   - intent 未被判 high:已判 high 的走控制面高危通道(有回滚点才放行),
-	//     这里再拒一次就与控制面准入冲突 —— atomic 节点上"有回滚点、人已
-	//     批过"的合法高危变更不能被二次拒绝。
+	// Conditions (all three must hold):
+	//   - This change will actually write files to disk (install / upgrade). Already in desired state (present + installed ->
+	//     verb empty) is a no-op: nothing written, and treating it as failure would break "already in desired state is no-op"
+	//     idempotency; remove only deletes, so it is not checked either.
+	//   - desired_state != absent: same direction as the previous condition, written explicitly so changing verb cannot miss it.
+	//   - intent is not classified high: already-high intents go through the control plane's high-risk channel (only allowed with a rollback point);
+	//     rejecting again here would conflict with control-plane admission — on an atomic node, a legitimate high-risk change with a rollback point and human
+	//     approval must not be rejected twice.
 	if verb != "" && spec.DesiredState != stateAbsent && intent.RiskClass != agentv1.RiskClass_RISK_CLASS_HIGH {
 		lr, err := landingPaths(ctx, mgr, name, installed)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return fmt.Errorf("exec: package.set %q landing check cancelled: %w", name, ctxErr)
 			}
-			// 判不出落点 → 拒绝(fail-closed):猜测比拒绝危险得多。
+			// Cannot determine landing paths -> reject (fail closed): guessing is far more dangerous than rejecting.
 			return fmt.Errorf("%w: refused: cannot determine landing paths for package %s (%v); refusing rather than guessing", ErrPersistent, name, err)
 		}
 		switch {
 		case lr.skipped != "":
-			// 工具缺失是**宿主环境**问题(dnf download 来自 dnf-plugins-core):
-			// 跳过体检并留痕,既不拒绝也不静默 —— 否则整个发行版都装不了包。
+			// Tool missing is a **host environment** issue (dnf download comes from dnf-plugins-core):
+			// skip the check and record it, neither rejecting nor staying silent — otherwise the whole distro could not install packages.
 			log.Printf("agent: exec: package.set %q 落点体检未执行: %s", name, lr.skipped)
 		case len(lr.paths) == 0:
 			return fmt.Errorf("%w: refused: cannot determine landing paths for package %s (empty file list); refusing rather than guessing", ErrPersistent, name)
@@ -200,15 +200,15 @@ func (packageExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReq
 		}
 	}
 
-	// apply 已经落盘(或本次无需变更):此时才谈得上"实际版本是多少"。
-	// 校验失败不回滚、不降级 —— 回滚由人按控制面提示执行。
+	// apply has landed (or no change was needed): only now can we ask "what is the actual version".
+	// A failed check does not roll back or downgrade — a human rolls back following the control plane's prompt.
 	return verifyPackageVersion(ctx, mgr, name, spec.DesiredState, spec.Version)
 }
 
-// RollbackHandle 找本次 apply 在包管理器里留下的事务 id。
+// RollbackHandle finds the transaction id this apply left in the package manager.
 //
-// 只在**本次真的改了宿主**时才找:no-op 的 apply 没有事务,给句柄等于让
-// 控制面日后去回滚一次从未发生的变更(典型后果是把本来就在跑的包卸掉)。
+// Only look when **this apply actually changed the host**: a no-op apply has no transaction, and giving a handle would make
+// the control plane later roll back a change that never happened (typical consequence: uninstalling a package that was already running).
 func (packageExecutor) RollbackHandle(ctx context.Context, intent *agentv1.ApplyIntentRequest) (string, error) {
 	col := collectorFrom(ctx)
 	if col == nil || !col.wasChanged() {
@@ -227,12 +227,12 @@ func (packageExecutor) RollbackHandle(ctx context.Context, intent *agentv1.Apply
 	return "", fmt.Errorf("%w: unsupported host manager %q", ErrPersistent, mgr.name)
 }
 
-// pkgInstalled 观测包是否已装。apt 用 dpkg-query(退出码 1 表示未装),
-// dnf 用 rpm -q。观测失败(非"未装")如实上抛,绝不谎报现状。
+// pkgInstalled observes whether a package is installed. apt uses dpkg-query (exit 1 means not installed),
+// dnf uses rpm -q. Observation failure (other than "not installed") is propagated as-is; never lie about the current state.
 //
-// 已知取舍:dpkg 下"已卸载但留有配置文件"(deinstall ok config-files)不算
-// 已装 —— desired_state=absent 因此不会去清理残留配置。这是有意的:clean
-// 会删掉运维可能仍要保留的配置,超出"卸载"的语义。
+// Known trade-off: under dpkg, "removed but config files left" (deinstall ok config-files) does not count as
+// installed — desired_state=absent therefore does not clean residual config. This is intentional: clean
+// would delete config an operator may still want to keep, beyond "remove" semantics.
 func pkgInstalled(ctx context.Context, mgr hostManager, name string) (bool, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return false, fmt.Errorf("exec: package.set %q cancelled: %w", name, ctxErr)
@@ -241,7 +241,7 @@ func pkgInstalled(ctx context.Context, mgr hostManager, name string) (bool, erro
 	case "apt":
 		out, err := runCmd(ctx, "dpkg-query", "-W", "-f=${Status}", name)
 		if err != nil {
-			// dpkg-query 对未安装的包以非零退出并提示 no packages found。
+			// dpkg-query exits non-zero for a package not installed and prints no packages found.
 			if strings.Contains(out, "no packages found") || strings.Contains(out, "is not installed") {
 				return false, nil
 			}
@@ -261,18 +261,18 @@ func pkgInstalled(ctx context.Context, mgr hostManager, name string) (bool, erro
 	return false, fmt.Errorf("%w: unsupported host manager %q", ErrPersistent, mgr.name)
 }
 
-// pkgInstalledVersion 取已装包的实际版本。
+// pkgInstalledVersion gets the actual version of an installed package.
 //
-// 命令形状刻意用查询工具的原生形态(与 pkgInstalled 同一个 runCmd 缝):
+// Command shape intentionally uses each query tool's native form (same runCmd seam as pkgInstalled):
 //
-//   - apt:dpkg-query -W -f=${Version} <pkg> —— 只要版本字段本身,
-//     不要整段 Status,免得多一层解析;
-//   - dnf:rpm -q --qf %{VERSION}-%{RELEASE} <pkg> —— 与 dpkg 的
-//     "上游版本-修订号"形状对齐,便于同一条截断规则处理。
+//   - apt: dpkg-query -W -f=${Version} <pkg> — only the version field itself,
+//     not the whole Status, avoiding another parsing layer;
+//   - dnf: rpm -q --qf %{VERSION}-%{RELEASE} <pkg> — aligned with dpkg's
+//     "upstream version - revision" shape, so one truncation rule handles both.
 //
-// 查询失败一律 ErrPersistent:查不到实际版本时既不能说相符,也不能说
-// 不符 —— 唯一诚实的做法是把"我不知道"报成不可重试的失败,让人来看。
-// 包在 apply 之后突然"未安装"同属此类(并发卸载的竞态),同样如实上抛。
+// Query failure is always ErrPersistent: when the actual version cannot be read, we can say neither match nor
+// mismatch — the only honest option is to report "I don't know" as a non-retryable failure for a human.
+// A package suddenly "not installed" after apply is in the same class (concurrent uninstall race) and is propagated as-is.
 func pkgInstalledVersion(ctx context.Context, mgr hostManager, name string) (string, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", fmt.Errorf("exec: package.set %q cancelled: %w", name, ctxErr)
@@ -303,20 +303,20 @@ func pkgInstalledVersion(ctx context.Context, mgr hostManager, name string) (str
 	return version, nil
 }
 
-// versionTrunk 把包管理器报出的实际版本裁成可比的"主干"。
+// versionTrunk trims the actual version reported by the package manager to a comparable "trunk".
 //
-// 为什么这样裁:
+// Why trim this way:
 //
-//   - 先去掉 epoch(第一个 ':' 之前的部分)。epoch 是包管理器内部的排序权重
-//     (典型如 1:2.4.0),不是版本语义的一部分;把 1:2.4.0 当成"版本号"
-//     去和 2.4.0 比,只会得到假的不符。
-//   - 再在第一个 '-' / '+' / '~' 处截断。其后的部分是发行版/构建方的
-//     修订信息:apt 的 -2ubuntu7.19、-9+deb12u10,rpm 的 -1.el9;它们
-//     跨发行版不可比,拼进比较里会让"同一上游版本"在 Debian 与 Ubuntu
-//     上得出不同结论。
-//   - 截断后逐字相等才算相符:不做 >/>= 的"够新即可"判断 —— 口径 C 只
-//     回答"装的是不是声明的那个版本",替用户判断"够不够新"会再次把
-//     装错版本报成成功。也不做跨发行版归一:归一规则一旦猜错,结论就反了。
+//   - First strip epoch (the part before the first ':'). Epoch is the package manager's internal ordering weight
+//     (typically 1:2.4.0), not part of version semantics; comparing 1:2.4.0 as a "version number"
+//     with 2.4.0 would only produce a false mismatch.
+//   - Then truncate at the first '-' / '+' / '~'. What follows is distro/build revision
+//     information: apt's -2ubuntu7.19, -9+deb12u10; rpm's -1.el9; they are
+//     not comparable across distros, and including them would make "same upstream version" get
+//     different results on Debian and Ubuntu.
+//   - After truncation, exact equality is a match: no >/>= "new enough" check — Policy C only
+//     answers "is this the declared version installed"; judging "new enough" for the user would again report
+//     a wrong version as success. No cross-distro normalization either: if the normalization rule guesses wrong, the conclusion flips.
 func versionTrunk(actual string) string {
 	if i := strings.IndexByte(actual, ':'); i >= 0 {
 		actual = actual[i+1:]
@@ -327,18 +327,18 @@ func versionTrunk(actual string) string {
 	return strings.TrimSpace(actual)
 }
 
-// verifyPackageVersion 在 apply 之后核对实际版本(口径 C)。
+// verifyPackageVersion checks the actual version after apply (Policy C).
 //
-// 口径 C 的边界:
+// Policy C boundaries:
 //
-//   - version 不是安装指令:不换源、不降级、不改 apt/dnf 的安装参数。
-//   - version 为空/缺失 → 不校验,行为与历史完全一致。
-//   - desired_state=absent → 不校验:包本来就不该留在宿主上,谈不上"装的是
-//     哪个版本"。
-//   - present/latest → 只要包确已安装就校验,包括本次 no-op 的情形。这样
-//     同一 intent 重复投递结论恒定,不会第一次失败、第二次成功。
-//   - 不符不回滚、不降级、不自动重试:报 ErrPersistent,由人按控制面提示
-//     决定回滚或换源。
+//   - version is not an install directive: no repo switch, no downgrade, no change to apt/dnf install arguments.
+//   - version empty/missing -> skip check, behavior identical to before.
+//   - desired_state=absent -> skip check: the package should not remain on the host, so "which version is
+//     installed" does not apply.
+//   - present/latest -> check whenever the package is actually installed, including a no-op this time. Thus
+//     repeated delivery of the same intent gives a constant result, never fail first and succeed second.
+//   - Mismatch does not roll back, downgrade, or retry automatically: report ErrPersistent and let a human follow the control plane's prompt
+//     to decide on rollback or repo change.
 func verifyPackageVersion(ctx context.Context, mgr hostManager, name, state, declared string) error {
 	declared = strings.TrimSpace(declared)
 	if declared == "" || state == stateAbsent {
@@ -355,8 +355,8 @@ func verifyPackageVersion(ctx context.Context, mgr hostManager, name, state, dec
 	return fmt.Errorf("%w: version mismatch: declared=%s actual=%s", ErrPersistent, declared, actual)
 }
 
-// runPkgVerb 发一条变更命令。argv 用宿主管理器的原生形态:
-// apt → apt-get <install|remove> -y / --only-upgrade;dnf → dnf <install|remove|upgrade> -y。
+// runPkgVerb sends one change command. argv uses the host manager's native form:
+// apt -> apt-get <install|remove> -y / --only-upgrade; dnf -> dnf <install|remove|upgrade> -y.
 func runPkgVerb(ctx context.Context, mgr hostManager, verb, name string) error {
 	var argv []string
 	switch mgr.name {
@@ -378,7 +378,7 @@ func runPkgVerb(ctx context.Context, mgr hostManager, verb, name string) error {
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		// 命令还没起就被取消:半成品为零,直接上抛取消原因。
+		// Cancelled before the command starts: zero partial work, propagate cancellation directly.
 		return fmt.Errorf("exec: package.set %s %q cancelled: %w", verb, name, ctxErr)
 	}
 	out, err := runCmd(ctx, mgr.bin, argv...)
@@ -391,15 +391,15 @@ func runPkgVerb(ctx context.Context, mgr hostManager, verb, name string) error {
 	return nil
 }
 
-// classifyManagerError 把包管理器输出归类成可重试性,决定控制面会不会
-// 自动重试(TRANSIENT)还是就此停下(PERSISTENT)。
+// classifyManagerError classifies package manager output into retryability, deciding whether the control plane will
+// retry automatically (TRANSIENT) or stop (PERSISTENT).
 //
-// 判据不明时按 PERSISTENT 处理:自动重试高危操作比"多留一个人工确认"
-// 代价更大,故默认不可重试。
+// When the criterion is unclear, treat as PERSISTENT: automatically retrying a high-risk operation costs more than "one more human confirmation",
+// so default is non-retryable.
 func classifyManagerError(source, output string, err error) error {
 	low := strings.ToLower(output)
 
-	// 锁被占:另一个包管理器进程正在跑。等一会儿就好 → 可重试。
+	// Lock held: another package manager process is running. Waiting helps -> retryable.
 	for _, p := range []string{
 		"could not get lock",
 		"unable to acquire the dpkg frontend lock",
@@ -413,7 +413,7 @@ func classifyManagerError(source, output string, err error) error {
 		}
 	}
 
-	// 网络抖动:DNS / 连接层面失败 → 可重试。
+	// Network blip: DNS / connection-level failure -> retryable.
 	for _, p := range []string{
 		"temporary failure resolving",
 		"could not resolve",
@@ -427,7 +427,7 @@ func classifyManagerError(source, output string, err error) error {
 		}
 	}
 
-	// 包不存在 → 重试无益。
+	// Package missing -> retry cannot help.
 	for _, p := range []string{
 		"unable to locate package",
 		"has no installation candidate",
@@ -440,7 +440,7 @@ func classifyManagerError(source, output string, err error) error {
 		}
 	}
 
-	// 依赖冲突 → 重试无益。
+	// Dependency conflict -> retry cannot help.
 	for _, p := range []string{
 		"unmet dependencies",
 		"nothing provides",
@@ -456,7 +456,7 @@ func classifyManagerError(source, output string, err error) error {
 	return fmt.Errorf("%w: %s: unclassified failure: %s (%v)", ErrPersistent, source, firstLine(output), err)
 }
 
-// firstLine 取输出的第一行非空内容,避免把整段管理器日志塞进错误串。
+// firstLine returns the first non-empty line of output so the whole manager log is not stuffed into an error string.
 func firstLine(s string) string {
 	for _, line := range strings.Split(s, "\n") {
 		if t := strings.TrimSpace(line); t != "" {

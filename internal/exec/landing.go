@@ -9,38 +9,37 @@ import (
 	"strings"
 )
 
-// 落点体检:在装包**之前**先看这个包会往哪落文件,命中要害路径就拒绝。
+// Landing check: **before** installing a package, inspect where its files will land and reject critical paths.
 //
-// 为什么要在 agent 侧做:包文件在目标机上,控制面拿不到。控制面现有的
-// "包名前缀表"只是快路径(离线、零成本),换个发行版换个包名就漏判 ——
-// 而漏判的后果正是高危变更被当成低危、失败还被自动重试。所以这里是
-// 权威兜底,与前缀表叠加,不取代它。
+// Why on the agent side: package files live on the target host, which the control plane cannot see. The control plane's existing
+// "package-name prefix table" is only a fast path (offline, zero cost) and misses when the distro or package name changes —
+// and a miss means a high-risk change is treated as low-risk, and failures are retried automatically. So this is the
+// authoritative fallback, layered on top of the prefix table rather than replacing it.
 //
-// 落点来源分两种,差别只在"要不要联网":
+// Landing sources come in two forms, differing only in whether network is needed:
 //
-//   - 已装:本机清单(dpkg-query -L / rpm -ql)。升级路径不该因为仓库不可达
-//     就被判成"查不出"。
-//   - 未装:下载到临时目录再列(dpkg-deb -c / rpm -qlp)。这里必须联网,
-//     所以网络不通就是"查不到",由调用方按 fail-closed 拒绝。
+//   - Installed: local listing (dpkg-query -L / rpm -ql). The upgrade path must not be judged "cannot determine" just because the repository is unreachable.
+//   - Not installed: download to a temp dir then list (dpkg-deb -c / rpm -qlp). This requires network,
+//     so network failure means "cannot determine", and the caller rejects fail-closed.
 
-// landingResult 是"这个包会往哪落文件"的体检结果。
+// landingResult is the check result for "where this package's files will land".
 //
-// paths 与 skipped 都不是"空即是安全",调用方必须分清三种形状:
+// Neither paths nor skipped means "empty is safe"; callers must distinguish three shapes:
 //
-//   - paths 非空:落点清单(去重、排序,断言与日志都稳定)。
-//   - skipped 非空:**工具缺失**,本次没有体检(宿主环境问题)。调用方放行
-//     并留痕 —— 否则整个发行版都装不了包。
-//   - 两者都空:**查不到**(工具在,但这次没查出来)。调用方必须拒绝
-//     (fail-closed):判不出 ≠ 安全。
+//   - paths non-empty: landing list (deduplicated, sorted so assertions and logs are stable).
+//   - skipped non-empty: **tool missing**, no check was performed (host environment issue). Caller allows
+//     and records it — otherwise an entire distro could not install packages.
+//   - Both empty: **cannot determine** (tool present, but no result this time). Caller must reject
+//     (fail closed): undecidable != safe.
 type landingResult struct {
 	paths   []string
 	skipped string
 }
 
-// landingPaths 取包的落点清单。
+// landingPaths gets the package landing list.
 //
-// installed 决定走哪条路:已装走本机清单,未装走下载。调用方(如
-// packageExecutor.Apply)已经把"是否已装"查过一次,这里直接复用,不再查第二遍。
+// installed chooses the path: installed uses local listing, not installed downloads. The caller (e.g.
+// packageExecutor.Apply) already checked whether it is installed; reuse that instead of querying twice.
 func landingPaths(ctx context.Context, mgr hostManager, name string, installed bool) (landingResult, error) {
 	switch mgr.name {
 	case "apt":
@@ -57,7 +56,7 @@ func landingPaths(ctx context.Context, mgr hostManager, name string, installed b
 	return landingResult{}, fmt.Errorf("%w: unsupported host manager %q", ErrPersistent, mgr.name)
 }
 
-// aptInstalledPaths 用 dpkg-query -L 列已装包的落点。不联网。
+// aptInstalledPaths lists an installed package's landing paths with dpkg-query -L. No network.
 func aptInstalledPaths(ctx context.Context, name string) (landingResult, error) {
 	out, err := runCmd(ctx, "dpkg-query", "-L", name)
 	if err != nil {
@@ -66,17 +65,17 @@ func aptInstalledPaths(ctx context.Context, name string) (landingResult, error) 
 	return landingResult{paths: normalizePathList(out)}, nil
 }
 
-// aptDownloadPaths 下载 .deb 到临时目录,再用 dpkg-deb -c 列内容。
+// aptDownloadPaths downloads the .deb to a temp dir, then lists contents with dpkg-deb -c.
 func aptDownloadPaths(ctx context.Context, mgr hostManager, name string) (landingResult, error) {
 	tmp, err := os.MkdirTemp("", "daedalus-landing-*")
 	if err != nil {
 		return landingResult{}, fmt.Errorf("%w: cannot create temp dir for landing check: %v", ErrPersistent, err)
 	}
-	// 临时目录必须清理 —— 下载下来的包文件留在宿主上是脏数据。
+	// The temp directory must be cleaned up — downloaded package files left on the host are garbage.
 	defer os.RemoveAll(tmp)
 
-	// apt-get download 把文件下到**当前工作目录**,所以必须用 runCmdInDir
-	// 把工作目录钉在临时目录里。
+	// apt-get download writes files to the **current working directory**, so use runCmdInDir
+	// to pin the working directory to the temp dir.
 	out, err := runCmdInDir(ctx, tmp, mgr.bin, "download", name)
 	if err != nil {
 		if isToolMissing(out) {
@@ -96,7 +95,7 @@ func aptDownloadPaths(ctx context.Context, mgr hostManager, name string) (landin
 	return landingResult{paths: normalizeDebContents(listOut)}, nil
 }
 
-// dnfInstalledPaths 用 rpm -ql 列已装包的落点。不联网。
+// dnfInstalledPaths lists an installed package's landing paths with rpm -ql. No network.
 func dnfInstalledPaths(ctx context.Context, name string) (landingResult, error) {
 	out, err := runCmd(ctx, "rpm", "-ql", name)
 	if err != nil {
@@ -105,11 +104,11 @@ func dnfInstalledPaths(ctx context.Context, name string) (landingResult, error) 
 	return landingResult{paths: normalizePathList(out)}, nil
 }
 
-// dnfDownloadPaths 下载 .rpm 到临时目录,再用 rpm -qlp 列内容。
+// dnfDownloadPaths downloads the .rpm to a temp dir, then lists contents with rpm -qlp.
 //
-// 工具缺失在这里最常见:dnf download 是 dnf-plugins-core 提供的,最小化
-// 安装的宿主上常常没有 —— 那是**宿主环境**问题,不该让整台机器装不了包,
-// 故跳过体检并留痕,而不是拒绝。
+// Missing tools are most common here: dnf download comes from dnf-plugins-core and is often absent on
+// minimal installs — that is a **host environment** issue and must not prevent the machine from installing packages,
+// so skip the check and record it instead of rejecting.
 func dnfDownloadPaths(ctx context.Context, mgr hostManager, name string) (landingResult, error) {
 	tmp, err := os.MkdirTemp("", "daedalus-landing-*")
 	if err != nil {
@@ -136,10 +135,10 @@ func dnfDownloadPaths(ctx context.Context, mgr hostManager, name string) (landin
 	return landingResult{paths: normalizePathList(listOut)}, nil
 }
 
-// singlePackageFile 在 dir 里找唯一一个后缀为 ext 的包文件。
+// singlePackageFile finds the only package file with extension ext in dir.
 //
-// 找不到、或找到多于一个,都算"查不到":多于一个说明下载命令拉回来的东西
-// 不唯一,继续猜就是把猜测当事实。
+// Missing, or more than one, both mean "cannot determine": more than one means the download command brought back
+// something non-unique, and continuing to guess would treat a guess as fact.
 func singlePackageFile(dir, ext string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -162,8 +161,8 @@ func singlePackageFile(dir, ext string) (string, error) {
 	}
 }
 
-// normalizePathList 把清单文本归一成落点路径:去空行、去 "."、只留以 / 开头的
-// 绝对路径,去重并排序。
+// normalizePathList normalizes listing text into landing paths: drop blank lines and ".", keep only
+// absolute paths starting with /, deduplicate and sort.
 func normalizePathList(out string) []string {
 	seen := map[string]bool{}
 	var paths []string
@@ -182,11 +181,11 @@ func normalizePathList(out string) []string {
 	return paths
 }
 
-// normalizeDebContents 解析 dpkg-deb -c 的输出。
+// normalizeDebContents parses dpkg-deb -c output.
 //
-// 普通行形如 "drwxr-xr-x root/root 0 2024-01-01 00:00 ./usr/sbin/" —— 路径从
-// **第 6 列**开始(按空格拼到底,文件名可以带空格),且带前导 "./"。
-// 符号链接行多一段 "-> <目标>":目标是别人家的位置,不是本包的落点,必须切掉。
+// A normal line looks like "drwxr-xr-x root/root 0 2024-01-01 00:00 ./usr/sbin/" — the path starts at
+// **column 6** (join by spaces to the end, since filenames may contain spaces) and has a leading "./".
+// Symlink lines add "-> <target>": the target is someone else's location, not this package's landing path, and must be stripped.
 func normalizeDebContents(out string) []string {
 	var raw []string
 	for _, line := range strings.Split(out, "\n") {
@@ -199,17 +198,17 @@ func normalizeDebContents(out string) []string {
 	return normalizePathList(strings.Join(raw, "\n"))
 }
 
-// debEntryPath 从一行 dpkg-deb -c 里取出该条目的落点路径。
+// debEntryPath extracts the entry's landing path from one dpkg-deb -c line.
 //
-// 两种行都要能吃:普通文件/目录(最后一列就是路径)与符号链接(最后一个
-// 路径样式的列是目标)。分不清的目标宁可切掉 —— 把链接目标当落点会误拒,
-// 把链接自己的位置丢掉会漏判。
+// Both line kinds must work: regular files/directories (last column is the path) and symlinks (last path-like
+// column is the target). If a target is ambiguous, prefer stripping it — treating a link target as a landing path causes false rejections,
+// while dropping the link's own location causes missed detections.
 func debEntryPath(line string) (string, bool) {
 	if i := strings.LastIndex(line, " -> "); i >= 0 {
 		line = line[:i]
 	}
 	fields := strings.Fields(line)
-	// 前五列是权限、属主、大小、日期、时间。
+	// The first five columns are permissions, owner, size, date, time.
 	if len(fields) < 6 {
 		return "", false
 	}
@@ -220,32 +219,32 @@ func debEntryPath(line string) (string, bool) {
 	return "/" + strings.TrimPrefix(p, "./"), true
 }
 
-// criticalLandingPrefixes / criticalLandingExact 是要害路径集(包级常量,
-// 不进 policy.toml:agent 侧根本不读 policy.toml,而那一节的
-// high_risk_path_prefixes 是 file.set 的**目标路径**,与包的落点不是一回事)。
+// criticalLandingPrefixes / criticalLandingExact are the critical path set (package-level constants,
+// not read from policy.toml: the agent side does not read policy.toml, and that section's
+// high_risk_path_prefixes are file.set **target paths**, not package landing paths).
 //
-// 集合刻意窄:多收一条就会把常规安装全灭(典型反例:/usr/lib/systemd/system
-// 里全是普通 unit 文件,收进来 nginx 这类包会被判高危)。
+// Intentionally narrow: one extra entry would kill normal installs (a typical counter-example: /usr/lib/systemd/system
+// is full of ordinary unit files; including it would mark packages like nginx high-risk).
 var (
-	// 前缀项按**路径分量**匹配:/boot 命中 /boot/vmlinuz,不命中 /bootleg/x。
+	// Prefix entries match by **path component**: /boot matches /boot/vmlinuz, not /bootleg/x.
 	criticalLandingPrefixes = []string{
-		"/boot",             // 内核与引导器
-		"/lib/modules",      // 内核模块
-		"/usr/lib/modules",  // 内核模块(Debian/Ubuntu 布局)
-		"/usr/lib/firmware", // 固件
+		"/boot",             // kernel and bootloader
+		"/lib/modules",      // kernel modules
+		"/usr/lib/modules",  // kernel modules (Debian/Ubuntu layout)
+		"/usr/lib/firmware", // firmware
 	}
-	// 精确项只认路径本身。
+	// Exact entries match only the path itself.
 	criticalLandingExact = []string{
 		"/lib/systemd/systemd",     // init
-		"/usr/lib/systemd/systemd", // init(Debian/Ubuntu 布局)
+		"/usr/lib/systemd/systemd", // init (Debian/Ubuntu layout)
 	}
 )
 
-// criticalLandingHit 判定落点清单里有没有要害路径,返回**第一个**命中的
-// 路径(用于拒绝文案与审计)与是否命中。
+// criticalLandingHit checks for critical paths in the landing list and returns the **first** matched
+// path (for the rejection message and audit) and whether it matched.
 //
-// 匹配按路径分量,不是 strings.HasPrefix:/boot 是目录,不是 /bootleg 的
-// 前缀。包里的普通数据文件(sysctl 片段、unit 文件、可执行文件)一律放行。
+// Matching is by path component, not strings.HasPrefix: /boot is a directory, not a prefix of /bootleg.
+// Ordinary package data files (sysctl snippets, unit files, executables) are all allowed.
 func criticalLandingHit(paths []string) (string, bool) {
 	for _, p := range paths {
 		for _, exact := range criticalLandingExact {
@@ -262,10 +261,10 @@ func criticalLandingHit(paths []string) (string, bool) {
 	return "", false
 }
 
-// isToolMissing 报告命令输出是不是"这台机器上根本没有这个子命令"。
+// isToolMissing reports whether command output means "this machine does not have that subcommand at all".
 //
-// 这类失败是**宿主环境**问题(dnf download 来自 dnf-plugins-core),与
-// "这次变更查不到落点"必须分开处置:前者跳过体检,后者拒绝。
+// This failure is a **host environment** issue (dnf download comes from dnf-plugins-core) and must be handled separately from
+// "cannot determine landing paths for this change": the former skips the check, the latter rejects.
 func isToolMissing(out string) bool {
 	low := strings.ToLower(out)
 	for _, p := range []string{

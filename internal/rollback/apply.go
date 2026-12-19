@@ -12,33 +12,33 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/exec"
 )
 
-// 执行阶段的拒绝原因。分哨兵是为了让控制面把"要人审"与"命令本身不许"
-// 分开呈现给审查者。
+// Rejection reasons for the execution phase. Separate sentinels let the control plane present "needs human review" and "command itself not allowed"
+// separately to reviewers.
 var (
-	// ErrRollbackInFlight 表示同一个句柄已经有一个回滚在跑。
+	// ErrRollbackInFlight means the same handle already has a rollback running.
 	ErrRollbackInFlight = errors.New("rollback: another rollback is already running for this handle")
-	// ErrDestructiveNeedsReview 表示销毁性步骤没标人审。
+	// ErrDestructiveNeedsReview means a destructive step was not marked for human review.
 	ErrDestructiveNeedsReview = errors.New("rollback: destructive step must be marked human-review")
-	// ErrPathNotOwned 表示步骤要动的路径不归这个包所有。
+	// ErrPathNotOwned means the step touches a path not owned by the host package.
 	ErrPathNotOwned = errors.New("rollback: step touches a path the package does not own")
-	// ErrOwnershipUnverifiable 表示这个删除步没法证明路径归属(句柄不指向
-	// 可查询的包、或包管理器清单查不到)。拿不到证明就不删。
+	// ErrOwnershipUnverifiable means this delete step cannot prove path ownership (the handle does not point to a
+	// queryable package, or the package manager's manifest cannot find it). Without proof, do not delete.
 	ErrOwnershipUnverifiable = errors.New("rollback: cannot prove the step's paths are package-owned")
-	// ErrStepFailed 表示某一步执行失败(已执行的步骤不自动回退)。
+	// ErrStepFailed means a step failed (already executed steps are not rolled back automatically).
 	ErrStepFailed = errors.New("rollback: step failed")
 )
 
-// commandWhitelist 是生产命令白名单:只认回滚语法里的那几条命令形状。
+// commandWhitelist is the production command whitelist: it only accepts command shapes from rollback syntax.
 //
-// 白名单按 argv 判而不是按字符串前缀判:前缀匹配会把
-// "dnf history undo 42; rm -rf /" 这种拼接串放进来。
+// The whitelist checks argv, not string prefixes: prefix matching would let a concatenated string like
+// "dnf history undo 42; rm -rf /" through.
 type commandWhitelist struct{}
 
-// NewCommandAllower 返回生产命令白名单。计划生成与步骤执行用的是同一份
-// 形状判定 —— 两边各写一套迟早会漂移。
+// NewCommandAllower returns the production command whitelist. Plan generation and step execution use the same
+// shape check — two separate copies would eventually drift.
 func NewCommandAllower() CommandAllower { return commandWhitelist{} }
 
-// defaultCommandAllower 是 StepRunner 执行时用的白名单。
+// defaultCommandAllower is the whitelist used by StepRunner during execution.
 var defaultCommandAllower CommandAllower = commandWhitelist{}
 
 func (commandWhitelist) Allow(cmd string) bool {
@@ -77,7 +77,7 @@ func (commandWhitelist) Allow(cmd string) bool {
 		}
 		return false
 	case "rm":
-		// 只认 rm -rf <绝对路径>...:相对路径相对的是 agent 的 CWD,不受控。
+		// Only accepts rm -rf <absolute path>...: relative paths resolve against the agent's CWD and are uncontrolled.
 		if len(argv) < 3 || argv[1] != "-rf" {
 			return false
 		}
@@ -91,7 +91,6 @@ func (commandWhitelist) Allow(cmd string) bool {
 	return false
 }
 
-// isDecimal 报告 s 是否是十进制非负整数(事务 id / 历史 id 的形状)。
 func isDecimal(s string) bool {
 	if s == "" {
 		return false
@@ -104,25 +103,24 @@ func isDecimal(s string) bool {
 	return true
 }
 
-// StepRunner 执行一份回滚计划。
+// StepRunner executes a rollback plan.
 //
-// 零值可用;sync.Map 不能复制,所以对外只给 *StepRunner。
+// The zero value is usable; sync.Map must not be copied, so only *StepRunner is exposed.
 type StepRunner struct {
-	// inflight 按 handle 加并发锁:同一个句柄同时只允许一个 APPLY。
-	// 第二个直接拒(而不是排队)—— 排队意味着控制面以为两件事都在进行。
+	// inflight locks concurrency per handle: only one APPLY is allowed for a handle at a time.
+	// A second is rejected directly (not queued) — queueing would make the control plane think both are in progress.
 	inflight sync.Map
 }
 
-// NewStepRunner 构造一个执行器。
 func NewStepRunner() *StepRunner { return &StepRunner{} }
 
-// Run 校验并执行步骤:先整体校验,再逐条执行;失败即停。
+// Run validates and executes steps: validate the whole plan first, then execute one by one; stop on failure.
 //
-// 为什么先整体校验:一份混进"未标人审的 rm -rf"的计划不该先跑完前两步再
-// 被拒 —— 那会把宿主留在"回滚了一半"的状态。
+// Why validate first: a plan containing an unmarked "rm -rf" must not run the first two steps and then
+// be rejected — that would leave the host in a "half-rolled-back" state.
 //
-// MANUAL 步不执行:它是给人看的清单项(配置残留、postinst 副作用),agent
-// 不替人做,也不假装做了。
+// MANUAL steps are not executed: they are checklist items for humans (residual config, postinst side effects); the agent
+// does not do them on a human's behalf, nor pretend it did.
 func (r *StepRunner) Run(ctx context.Context, steps []Step) error {
 	if len(steps) == 0 {
 		return fmt.Errorf("%w: empty plan", ErrPlanUnsupported)
@@ -132,7 +130,7 @@ func (r *StepRunner) Run(ctx context.Context, steps []Step) error {
 		return fmt.Errorf("%w: step carries no rollback handle", ErrPlanUnsupported)
 	}
 	for i, s := range steps {
-		// 一份计划只能属于一个句柄:混着句柄意味着并发锁锁不住整份计划。
+		// A plan can belong to only one handle: mixing handles would defeat the concurrency lock.
 		if s.Handle != handle {
 			return fmt.Errorf("%w: step %d belongs to another handle", ErrPlanUnsupported, i)
 		}
@@ -161,16 +159,16 @@ func (r *StepRunner) Run(ctx context.Context, steps []Step) error {
 	return nil
 }
 
-// ValidateStep 校验一条步骤能不能执行。
+// ValidateStep checks whether a step can execute.
 //
-// 导出它是因为 RPC 层在 PLAN 阶段要校验 admin 改过的步骤:白名单、人审
-// 标记、路径归属必须与执行阶段是同一套判定。
+// It is exported because the RPC layer validates admin-edited steps during PLAN: whitelist, human-review
+// marker, and path ownership must use the same checks as execution.
 //
-// 路径归属不看 s.OwnedPaths(它不进 APPLY 请求):rm 步一律按句柄重查包管理
-// 器的文件清单,查不到就拒绝。
+// Path ownership ignores s.OwnedPaths (it does not travel in APPLY requests): rm steps always re-query the package manager's
+// file manifest by handle and reject if not found.
 func ValidateStep(s Step) error {
 	if s.Kind == StepManual {
-		// MANUAL 只给文字:带命令就成了绕过白名单的后门。
+		// MANUAL carries text only: a command would be a backdoor around the whitelist.
 		if s.Command != "" {
 			return fmt.Errorf("%w: manual step carries a command", ErrCommandNotAllowed)
 		}
@@ -192,8 +190,8 @@ func ValidateStep(s Step) error {
 		return fmt.Errorf("%w: %q", ErrDestructiveNeedsReview, s.Command)
 	}
 	if argv[0] == "rm" {
-		// rm 只归 FILE_DELETE 步,且路径必须 ⊆ **按句柄重查**的包拥有清单:
-		// 清单不上 wire,请求方没法声明"这些路径归我"。
+		// rm is only for FILE_DELETE steps, and paths must be a subset of the package ownership list re-queried by handle:
+		// the list does not travel on the wire, so the requester cannot declare "these paths are mine".
 		if s.Kind != StepFileDelete {
 			return fmt.Errorf("%w: rm step must be kind FILE_DELETE", ErrCommandNotAllowed)
 		}
@@ -204,11 +202,11 @@ func ValidateStep(s Step) error {
 	return nil
 }
 
-// VerifyOwnership 复核计划里所有删除步的路径归属。
+// VerifyOwnership re-checks path ownership for all delete steps in the plan.
 //
-// 导出给 RPC 层在消耗 token 之前先跑一遍:拿不到清单时,一份本来有效的
-// token 不该被白白烧掉。真正的执行判定仍在 ValidateStep(它每步都会重查,
-// 调用方绕不过去)。
+// Exported for the RPC layer to run before consuming a token: when the manifest is unavailable, an otherwise valid
+// token should not be burned for nothing. The real execution check remains in ValidateStep (it re-queries every step;
+// callers cannot bypass it).
 func VerifyOwnership(steps []Step) error {
 	for i, s := range steps {
 		if err := verifyStepOwnership(s); err != nil {
@@ -218,19 +216,19 @@ func VerifyOwnership(steps []Step) error {
 	return nil
 }
 
-// verifyStepOwnership 按句柄重查包的文件记录,复核 rm 要删的路径。
+// verifyStepOwnership re-queries the package's file records by handle to check paths an rm step will delete.
 //
-// 判据只有"完全相等":目标必须同时是 dpkg 记的 conffile、又精确出现在
-// dpkg-query -L 的清单里。不做前缀匹配 —— 清单里有 /etc 目录,按前缀放行
-// 会把 /etc/passwd 也算成"包拥有"。
+// The criterion is exact equality only: the target must be a dpkg-recorded conffile and appear exactly in
+// the dpkg-query -L listing. No prefix matching — the listing includes directories like /etc, and prefix matching
+// would treat /etc/passwd as package-owned.
 //
-// 为什么必须重查:APPLY 请求里的步骤只带 kind/命令/说明/人审标记,拥有清单
-// 不上 wire(它进不了 plan_hash)。所以执行期的证明只能从**包管理器自己的
-// 数据库**重新取 —— 句柄是包管理器给的事实,不是请求方能编辑的字段。
+// Why re-query: APPLY requests carry only kind/command/rationale/human-review marker; the ownership list does not
+// travel on the wire (it is not in plan_hash). Proof at execution time must therefore come from the **package manager's own
+// database** — the handle is a fact from the package manager, not a field the requester can edit.
 func verifyStepOwnership(s Step) error {
 	argv := strings.Fields(s.Command)
 	if len(argv) < 3 || argv[0] != "rm" {
-		// 白名单会先拒掉非 "rm -rf <路径>..." 的形状;这里只处理有路径可查的。
+		// The whitelist rejects non-"rm -rf <path>..." shapes first; this only handles shapes with paths to check.
 		return nil
 	}
 	provable, err := provableConffilesForHandle(s.Handle)
@@ -245,11 +243,11 @@ func verifyStepOwnership(s Step) error {
 	return nil
 }
 
-// provableConffilesForHandle 从句柄重查"能证明归属"的配置文件路径集合。
+// provableConffilesForHandle re-queries the handle for the set of config-file paths whose ownership is provable.
 //
-// 只有 apt 句柄有这条可证明路径(dpkg 的 conffile 记录 + 文件清单互相印证)。
-// 别的句柄知道自己撤的是哪次变更,却说不出"那个包拥有哪些配置文件" ——
-// 没有证明就不删,fail-closed。
+// Only apt handles have this provable path (dpkg conffile records cross-checked with the file listing).
+// Other handles know which change to undo but cannot say which config files that package owns —
+// without proof, do not delete; fail closed.
 func provableConffilesForHandle(handle string) (map[string]struct{}, error) {
 	kind, id, err := exec.ParseHandle(handle)
 	if err != nil {

@@ -1,13 +1,13 @@
 //go:build realmachine
 
-// 真机形状验证。这个文件只在真发行版容器里编译运行(CI 的
-// package-manager-shapes job):单测里的样本是从这些容器抄回来的,但"抄回来
-// 的样本"证明不了捕获与计划在真宿主上仍然对得上 —— 这里真装包、真读
-// /var/log/apt/history.log、真跑 dnf history。
+// Real-machine shape verification. This file compiles only in real-distro containers (CI's
+// package-manager-shapes job): unit-test samples were copied from those containers, but "copied
+// samples" cannot prove capture and planning still match on real hosts — here we install packages, read
+// /var/log/apt/history.log, and run dnf history for real.
 //
-// 为什么放在 internal/rollback 而不是 internal/exec:capture* 不导出,而
-// rollback 反向 import exec,包内测试 import rollback 会成 import cycle。
-// 这里用 exec 的 realmachine 构建出口调 capture,再调 rollback.BuildPlan。
+// Why this lives in internal/rollback instead of internal/exec: capture* is unexported, while
+// rollback imports exec in reverse, so an in-package test importing rollback would create an import cycle.
+// This uses exec's realmachine build export to call capture, then calls rollback.BuildPlan.
 package rollback_test
 
 import (
@@ -35,11 +35,11 @@ func TestRealPackageManager(t *testing.T) {
 	}
 }
 
-// testRealApt 在 apt 镜像里真装 hello,再从日志捕获句柄并生成计划。
+// testRealApt installs hello in the apt image, then captures the handle from the log and builds a plan.
 //
-// 断言按 apt 版本分岔:≥3.2 必须走到原生 undo(否则交叉核对退化了),<3.2
-// (Debian 13 的 3.0.4)必须给退化计划 —— 那条路径正是 apt 没有 history
-// 子命令时唯一能走的路。
+// Assertions branch by apt version: >= 3.2 must take native undo (otherwise cross-checking degrades); < 3.2
+// (Debian 13's 3.0.4) must get the degraded plan — the only path available when apt lacks the history
+// subcommand.
 func testRealApt(t *testing.T) {
 	runCmd(t, "apt-get", "update", "-qq")
 	since := time.Now()
@@ -84,8 +84,8 @@ func testRealApt(t *testing.T) {
 	}
 }
 
-// testRealDnf 用镜像自带历史里的 bash(dnf 镜像不联网装包):dnf4 的
-// `history --json` 是 exit 2,句柄必须从 list/info 文本路径拿到。
+// testRealDnf uses bash already in the image's history (the dnf image does not install packages over the network): dnf4's
+// `history --json` exits 2, so the handle must come from the list/info text path.
 func testRealDnf(t *testing.T) {
 	handle, err := agentexec.CaptureDnfHandleForRealMachine(context.Background(), "bash", time.Unix(0, 0))
 	if err != nil {
@@ -108,7 +108,6 @@ func testRealDnf(t *testing.T) {
 	}
 }
 
-// aptHasHistory 报告宿主 apt 是否自带 history 子命令(≥ 3.2)。
 func aptHasHistory(t *testing.T) bool {
 	t.Helper()
 	out, err := osexec.Command("apt-get", "--version").Output()

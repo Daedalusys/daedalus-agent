@@ -18,24 +18,23 @@ import (
 // log entry's Start-Date and cross-checked before it is trusted as a
 // rollback anchor.
 
-// AptLogEntry 是 /var/log/apt/history.log 里的一条事务。
+// AptLogEntry is one transaction in /var/log/apt/history.log.
 //
-// Packages 只收 Install/Upgrade/Remove/Reinstall 行上的包名(已剥 :arch):
-// 回滚要动的是这些包,Start-Date 则是定位这条事务的不变量。
+// Packages collects only package names from Install/Upgrade/Remove/Reinstall lines (with :arch stripped):
+// those are the packages rollback must touch, while Start-Date is the invariant locating this transaction.
 type AptLogEntry struct {
 	StartDate   time.Time
 	CommandLine string
 	Packages    []string
 }
 
-// aptHistoryLogPath 是 apt 记录事务历史的文件。apt 3.2 之前没有任何 history
-// 子命令,这个文件是唯一可用的锚点来源。
+// aptHistoryLogPath is the file where apt records transaction history. Before apt 3.2 there is no history
+// subcommand, so this file is the only usable anchor source.
 var aptHistoryLogPath = "/var/log/apt/history.log"
 
-// readFile 是读宿主文件的注入缝(测试替换;生产即 os.ReadFile)。
 var readFile = os.ReadFile
 
-// ReadAptHistoryLog 读取并解析宿主的 apt 历史日志。
+// ReadAptHistoryLog reads and parses the host's apt history log.
 func ReadAptHistoryLog() ([]AptLogEntry, error) {
 	b, err := readFile(aptHistoryLogPath)
 	if err != nil {
@@ -44,16 +43,16 @@ func ReadAptHistoryLog() ([]AptLogEntry, error) {
 	return ParseAptHistoryLog(string(b)), nil
 }
 
-// aptLogActions 是日志里会动包的键;其余键(Commandline / Requested-By...)不是
-// 包清单,靠它们猜包名等于删错东西。
+// aptLogActions are the keys in the log that change packages; other keys (Commandline / Requested-By...) are not
+// package lists, and guessing package names from them would delete the wrong thing.
 var aptLogActions = []string{"Install:", "Upgrade:", "Remove:", "Reinstall:"}
 
-// ParseAptHistoryLog 把 history.log 切成事务条目。
+// ParseAptHistoryLog splits history.log into transaction entries.
 //
-// 日志是纯文本块,块之间空行分隔;一个块里的动作行可能很长,apt 会换行,
-// 续行以空格开头(先拼回逻辑行再切包)。以下几类一律跳过、不猜:
-//   - Start-Date 解析不了的块(没有不变量就不是锚点);
-//   - 认不出的动作行 / 切不出合法包名的 token。
+// The log is plain text blocks separated by blank lines; action lines inside a block can be very long and apt wraps them,
+// with continuation lines starting with whitespace (join logical lines before splitting packages). The following are skipped without guessing:
+//   - blocks with an unparseable Start-Date (without the invariant there is no anchor);
+//   - unrecognized action lines / tokens whose package names are invalid.
 func ParseAptHistoryLog(text string) []AptLogEntry {
 	var entries []AptLogEntry
 	var cur AptLogEntry
@@ -72,7 +71,7 @@ func ParseAptHistoryLog(text string) []AptLogEntry {
 			flush()
 			t, err := ParseAptLogTime(strings.TrimPrefix(line, "Start-Date:"))
 			if err != nil {
-				continue // 这个块没有可用的不变量
+				continue // this block has no usable invariant
 			}
 			cur.StartDate, started = t, true
 		case !started:
@@ -94,7 +93,7 @@ func ParseAptHistoryLog(text string) []AptLogEntry {
 	return entries
 }
 
-// logicalAptLogLines 把物理行拼成逻辑行:续行以空白开头,属于上一行。
+// logicalAptLogLines joins physical lines into logical lines: continuation lines start with whitespace and belong to the previous line.
 func logicalAptLogLines(text string) []string {
 	var lines []string
 	for _, line := range strings.Split(text, "\n") {
@@ -111,10 +110,10 @@ func logicalAptLogLines(text string) []string {
 	return lines
 }
 
-// aptLogPackages 从动作行的值里取包名。
+// aptLogPackages extracts package names from an action line's value.
 //
-// 形状是 "pkg:arch (version), pkg2:arch (version, automatic)":逗号既分隔包,
-// 也出现在括号里,所以只在括号外切。切不出合法名字的 token 跳过。
+// The shape is "pkg:arch (version), pkg2:arch (version, automatic)": commas both separate packages
+// and appear inside parentheses, so split only outside parentheses. Tokens that do not yield valid names are skipped.
 func aptLogPackages(value string) []string {
 	var names []string
 	depth, start := 0, 0
@@ -143,7 +142,6 @@ func aptLogPackages(value string) []string {
 	return names
 }
 
-// aptLogPackageName 从 "hello:amd64 (2.10-5)" 里取出 hello。
 func aptLogPackageName(token string) string {
 	token = strings.TrimSpace(token)
 	if i := strings.IndexAny(token, ": \t("); i >= 0 {
@@ -155,10 +153,10 @@ func aptLogPackageName(token string) string {
 	return token
 }
 
-// ParseAptLogTime 解析 apt 的历史时间("2026-11-06  10:28:29")。
+// ParseAptLogTime parses apt history time ("2026-11-06  10:28:29").
 //
-// 日期与时间之间是两个空格,history.log 与 `apt history-info` 的 "Start time"
-// 都用这个格式;日志写的是宿主本地时间,故按 Local 解析(否则时间窗会整体错位)。
+// Date and time are separated by two spaces; history.log and `apt history-info`'s "Start time"
+// both use this format. The log records host local time, so parse in Local (otherwise the time window shifts).
 func ParseAptLogTime(v string) (time.Time, error) {
 	fields := strings.Fields(v)
 	if len(fields) != 2 {
@@ -167,11 +165,11 @@ func ParseAptLogTime(v string) (time.Time, error) {
 	return time.ParseInLocation("2006-01-02 15:04:05", fields[0]+" "+fields[1], time.Local)
 }
 
-// captureAptHandle 在 apt 历史日志里找本次 apply 留下的锚点。
+// captureAptHandle finds the anchor left by this apply in the apt history log.
 //
-// 取日志里**最后一条**同时满足"Start-Date 在本次 apply 之后(留 5s 取整
-// 余量)"与"变更集合点到目标包"的条目。日志不存在 / 找不到都返回空句柄 +
-// nil:拿不到锚点不是错误,但绝不乱挑。
+// Take the **last** entry that both satisfies "Start-Date is after this apply (leaving 5s rounding
+// slack)" and "change set includes the target package". If the log is missing / no entry is found, return an empty handle +
+// nil: no anchor is not an error, but never pick randomly.
 func captureAptHandle(ctx context.Context, pkg string, since time.Time) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -193,7 +191,6 @@ func captureAptHandle(ctx context.Context, pkg string, since time.Time) (string,
 	return "", nil
 }
 
-// aptEntryHasPackage 报告这条日志条目是否动过 pkg。
 func aptEntryHasPackage(e AptLogEntry, pkg string) bool {
 	for _, p := range e.Packages {
 		if p == pkg {

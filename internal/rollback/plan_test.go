@@ -12,7 +12,7 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/exec"
 )
 
-// fakeCommands 回放命令的标准输出/错误,让计划生成不必真跑宿主命令。
+// fakeCommands replays stdout/errors for commands so plan generation need not run host commands.
 type fakeCommands struct {
 	out   map[string]string
 	err   map[string]error
@@ -32,7 +32,6 @@ func (f *fakeCommands) run(name string, args ...string) ([]byte, error) {
 	return []byte(f.out[key]), nil
 }
 
-// withFakeCommands 换掉命令执行缝。
 func withFakeCommands(t *testing.T, f *fakeCommands) {
 	t.Helper()
 	prev := runCommandOutput
@@ -40,17 +39,15 @@ func withFakeCommands(t *testing.T, f *fakeCommands) {
 	runCommandOutput = f.run
 }
 
-// allowAll 是放行一切的命令白名单(测试用)。
 type allowAll struct{}
 
 func (allowAll) Allow(string) bool { return true }
 
-// denyAll 拒绝一切的命令白名单(测试用)。
 type denyAll struct{}
 
 func (denyAll) Allow(string) bool { return false }
 
-// dnf 句柄 → 单步原生撤销,自动可执行。
+// dnf handle -> single-step native undo, automatically executable.
 func TestPlan_DnfHistoryUndo(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 
@@ -79,17 +76,17 @@ func TestPlan_DnfHistoryUndo(t *testing.T) {
 	}
 }
 
-// 真机 dpkg 1.21 的 conffile 记录形状(经 cat -A 核过):
-// 前导空格 + "<路径> <md5>[ obsolete| remove-on-upgrade]"。md5 是 .deb 里的
-// 校验和,文件不在 .deb 里时是字面量 newconffile。
+// Real-machine dpkg 1.21 conffile record shape (checked with cat -A):
+// leading space + "<path> <md5>[ obsolete| remove-on-upgrade]". md5 is the checksum in the .deb;
+// when the file is not in the .deb it is the literal newconffile.
 const (
 	conffileMD5Nginx   = "89269e1298235f1b12b4c16e4065ad0d"
 	conffileMD5Default = "ee35a240758f374832e809ae0ea4883a"
 )
 
-// 真机样本:Debian 13 / apt 3.0.4 装 nginx 时 /var/log/apt/history.log 的形状
-// (与 debian13-historylog.txt 的 hello 条目同形)。apt 3.0.4 的
-// `apt history-list` 是 exit 100,日志是唯一可用的锚点。
+// Real-machine sample: Debian 13 / apt 3.0.4 installing nginx, shape of /var/log/apt/history.log
+// (same shape as the hello entry in debian13-historylog.txt). apt 3.0.4's
+// `apt history-list` exits 100, so the log is the only usable anchor.
 const aptLogNginx = `
 Start-Date: 2026-11-14  11:28:45
 Commandline: apt-get install -y nginx
@@ -97,7 +94,6 @@ Install: nginx:amd64 (1.24.0-1)
 End-Date: 2026-11-14  11:28:45
 `
 
-// aptLogHandle 用样本日志里提到 pkg 的条目拼出句柄(与捕获侧同构)。
 func aptLogHandle(logText, pkg string) string {
 	for _, e := range exec.ParseAptHistoryLog(logText) {
 		for _, p := range e.Packages {
@@ -111,7 +107,6 @@ func aptLogHandle(logText, pkg string) string {
 
 var aptNginxHandle = aptLogHandle(aptLogNginx, "nginx")
 
-// withAptLog 把"读 apt 历史日志"的缝换成样本内容。
 func withAptLog(t *testing.T, text string) {
 	t.Helper()
 	entries := exec.ParseAptHistoryLog(text)
@@ -120,7 +115,6 @@ func withAptLog(t *testing.T, text string) {
 	readAptHistoryLog = func() ([]exec.AptLogEntry, error) { return entries, nil }
 }
 
-// withAptLogError 模拟日志读不了(不存在 / 权限)。
 func withAptLogError(t *testing.T, err error) {
 	t.Helper()
 	prev := readAptHistoryLog
@@ -128,10 +122,10 @@ func withAptLogError(t *testing.T, err error) {
 	readAptHistoryLog = func() ([]exec.AptLogEntry, error) { return nil, err }
 }
 
-// aptFallbackFake 伪造一台"老 apt(无原生 undo)+ nginx 已装"的宿主。
+// aptFallbackFake fakes an old apt host (no native undo) with nginx installed.
 //
-// dpkg-query -L 的输出**包含目录**(/.、/etc、/usr...),这是真机形状,也是
-// 归属校验不能按目录前缀放行的原因。
+// dpkg-query -L output **includes directories** (/. , /etc, /usr...), the real-machine shape, which is why
+// ownership checks must not allow directory prefixes.
 func aptFallbackFake() *fakeCommands {
 	fc := newFakeCommands()
 	fc.out["apt-get --version"] = "apt 3.0.4 (amd64)\n"
@@ -153,10 +147,10 @@ func aptFallbackFake() *fakeCommands {
 	return fc
 }
 
-// apt 版本不够(没有原生 undo)→ 退化计划:卸载 → 删残留 conffiles → 人工核对。
+// apt is too old (no native undo) -> degraded plan: remove -> delete residual conffiles -> manual check.
 //
-// 删除步不是"顺手删点什么":它的路径来自 dpkg 的 conffile 记录,且必须落在
-// dpkg-query -L 声明的清单内 —— 计划自己就把"凭什么删这些"写在了一起。
+// The delete step is not "delete whatever": its paths come from dpkg conffile records and must appear in the
+// listing declared by dpkg-query -L — the plan itself documents "why these paths are deletable".
 func TestPlan_AptFallbackNeedsReview(t *testing.T) {
 	fc := aptFallbackFake()
 	withFakeCommands(t, fc)
@@ -166,7 +160,7 @@ func TestPlan_AptFallbackNeedsReview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
-	// apt<3.2 没有 history 子命令:退化路径不得去调它(调了必失败)。
+	// apt < 3.2 has no history subcommand: the degraded path must not call it (calling it would fail).
 	for _, c := range fc.calls {
 		if strings.Contains(c, "history-info") {
 			t.Errorf("apt<3.2 的退化路径不该调 %q", c)
@@ -194,7 +188,7 @@ func TestPlan_AptFallbackNeedsReview(t *testing.T) {
 		t.Error("apt 退化路径必须人审")
 	}
 
-	// 只删 conffiles:apt-get remove 已经删掉非配置文件,残留的正是它们。
+	// Only delete conffiles: apt-get remove already removed non-config files, leaving exactly these.
 	del := p.Steps[1]
 	wantPaths := []string{"/etc/nginx/nginx.conf", "/etc/nginx/sites-available/default"}
 	if !slices.Equal(del.Paths, wantPaths) {
@@ -206,14 +200,14 @@ func TestPlan_AptFallbackNeedsReview(t *testing.T) {
 	if !del.HumanReview {
 		t.Error("rm -rf 永远人审,没有例外")
 	}
-	// 计划里要内联 dpkg 声明的完整清单,而不是只有删除目标。
+	// The plan must inline the full dpkg-declared listing, not just the deletion targets.
 	for _, want := range []string{"/etc/nginx/nginx.conf", "/usr/sbin/nginx"} {
 		if !slices.Contains(del.OwnedPaths, want) {
 			t.Errorf("delete.OwnedPaths 缺 %q: %v", want, del.OwnedPaths)
 		}
 	}
 
-	// postinst/preinst 的副作用不在 dpkg 清单里,只能给人看。
+	// postinst/preinst side effects are not in the dpkg listing and can only be shown to a human.
 	manual := p.Steps[2]
 	if manual.Command != "" {
 		t.Errorf("MANUAL 步不该带命令, got %q", manual.Command)
@@ -226,7 +220,7 @@ func TestPlan_AptFallbackNeedsReview(t *testing.T) {
 	}
 }
 
-// 计划里的每一步都要能过执行期的校验:两边用的是同一份 dpkg 清单。
+// Every step in the plan must pass execution-time validation: both sides use the same dpkg listing.
 func TestPlan_AptFallbackStepsPassValidation(t *testing.T) {
 	withFakeCommands(t, aptFallbackFake())
 	withAptLog(t, aptLogNginx)
@@ -242,11 +236,11 @@ func TestPlan_AptFallbackStepsPassValidation(t *testing.T) {
 	}
 }
 
-// dpkg 把清单里的特殊字符写成 \ddd(八进制):解析时必须还原,否则删除路径
-// 与拥有清单对不上。
+// dpkg writes special characters in listings as \ddd (octal): parsing must decode them, otherwise deletion paths
+// and ownership lists disagree.
 func TestPlan_AptFallbackUnescapesConffiles(t *testing.T) {
 	fc := aptFallbackFake()
-	// \134 是反斜杠;它没有空白,rm 的 argv 形状仍能表达。
+	// \134 is backslash; it has no whitespace, so the rm argv shape can express it.
 	fc.out["dpkg-query -W -f=${Conffiles}\\n nginx"] = " /etc/nginx/a\\134b.conf " + conffileMD5Nginx + "\n"
 	fc.out["dpkg-query -L nginx"] = "/etc/nginx/a\\134b.conf\n"
 	withFakeCommands(t, fc)
@@ -272,8 +266,8 @@ func TestPlan_AptFallbackUnescapesConffiles(t *testing.T) {
 	}
 }
 
-// \040 是空格:路径本身解析得出来,但 rm 的 argv 形状表达不了带空白的路径
-// (白名单要求路径里没有空白)。这种情况留给人,不塞进删除步。
+// \040 is space: the path parses, but rm's argv shape cannot express whitespace
+// (the whitelist requires no whitespace in paths). Leave this case to a human instead of forcing it into the delete step.
 func TestPlan_AptFallbackSkipsUnsafeConffilePath(t *testing.T) {
 	fc := aptFallbackFake()
 	fc.out["dpkg-query -W -f=${Conffiles}\\n nginx"] = " /etc/nginx/a\\040b.conf " + conffileMD5Nginx + "\n"
@@ -299,7 +293,7 @@ func TestPlan_AptFallbackSkipsUnsafeConffilePath(t *testing.T) {
 	}
 }
 
-// 空 conffiles 是正常情况(包没有配置文件):只卸载,不产生删除步。
+// Empty conffiles is normal (a package with no config files): remove only, no delete step.
 func TestPlan_AptFallbackEmptyConffiles(t *testing.T) {
 	fc := aptFallbackFake()
 	fc.out["dpkg-query -W -f=${Conffiles}\\n nginx"] = "\n"
@@ -320,7 +314,7 @@ func TestPlan_AptFallbackEmptyConffiles(t *testing.T) {
 	}
 }
 
-// conffile 记录与 dpkg-query -L 对不上(清单里没有这个路径) → 不删,点名给人。
+// conffile record not in dpkg-query -L listing -> do not delete, name it for a human.
 func TestPlan_AptFallbackSkipsConffileMissingFromFileList(t *testing.T) {
 	fc := aptFallbackFake()
 	fc.out["dpkg-query -W -f=${Conffiles}\\n nginx"] =
@@ -341,7 +335,7 @@ func TestPlan_AptFallbackSkipsConffileMissingFromFileList(t *testing.T) {
 	}
 }
 
-// 拿不到包管理器事实 → 计划期失败,不产生半截计划。
+// Missing package-manager facts -> plan-generation failure, no partial plan.
 func TestPlan_AptFallbackFailsWhenDpkgQueryFails(t *testing.T) {
 	for _, key := range []string{
 		"dpkg-query -L nginx",
@@ -364,13 +358,13 @@ func TestPlan_AptFallbackFailsWhenDpkgQueryFails(t *testing.T) {
 	}
 }
 
-// 形状不合 dpkg 的 conffile 记录就不能"猜着"处理:猜错就是把别人的文件写进
-// 删除目标。
+// A conffile record not matching dpkg's shape must not be handled by guessing: a wrong guess would put
+// someone else's file into the deletion targets.
 func TestPlan_AptFallbackRejectsMalformedConffiles(t *testing.T) {
 	for _, line := range []string{
-		" /etc/nginx/a.conf\n",                                     // 只有路径,缺 md5
-		" /etc/nginx/a.conf " + conffileMD5Nginx + " bogus\n",      // 不认识的状态词
-		" /etc/nginx/a.conf " + conffileMD5Nginx + " obsolete x\n", // 四段
+		" /etc/nginx/a.conf\n",                                     // path only, missing md5
+		" /etc/nginx/a.conf " + conffileMD5Nginx + " bogus\n",      // unknown status word
+		" /etc/nginx/a.conf " + conffileMD5Nginx + " obsolete x\n", // four fields
 	} {
 		t.Run(strings.TrimSpace(line), func(t *testing.T) {
 			fc := aptFallbackFake()
@@ -385,9 +379,9 @@ func TestPlan_AptFallbackRejectsMalformedConffiles(t *testing.T) {
 	}
 }
 
-// 样本逐字来自 ubuntu2604.txt(Ubuntu 26.04 / apt 3.2.1)的
-// /var/log/apt/history.log 与 `apt history-info 87`:两边的 Start time 一致,
-// 这才允许按日志序号原生撤销。
+// Sample copied verbatim from ubuntu2604.txt (Ubuntu 26.04 / apt 3.2.1)
+// /var/log/apt/history.log and `apt history-info 87`: both Start times match,
+// which is what permits native undo by log sequence number.
 const ubuntuAptLog = `
 Start-Date: 2026-11-06  10:28:29
 Commandline: apt-get --yes -oDebug::pkgDepCache::AutoInstall=yes --no-install-recommends --force-yes upgrade
@@ -405,8 +399,8 @@ Packages changed:
     Upgrade base-files:amd64 (14ubuntu6 -> 14ubuntu6.3)
 `
 
-// apt ≥ 3.2 且 history-info 的 Start time 与日志对得上 → 单步原生撤销、自动
-// 执行。序号是日志里的 0-based 位置。
+// apt >= 3.2 and history-info Start time matches the log -> single-step native undo, automatic
+// execution. The sequence number is the 0-based position in the log.
 func TestPlan_AptNativeUndoCrossChecked(t *testing.T) {
 	fc := newFakeCommands()
 	fc.out["apt-get --version"] = "apt 3.2.1 (amd64)\n"
@@ -432,7 +426,7 @@ func TestPlan_AptNativeUndoCrossChecked(t *testing.T) {
 	}
 }
 
-// 序号必须是日志里的位置,不是随手取 0:目标条目排第三 → history-undo 2。
+// The sequence number must be the position in the log, not blindly 0: target entry is third -> history-undo 2.
 func TestPlan_AptNativeUndoUsesLogPosition(t *testing.T) {
 	log := `
 Start-Date: 2026-11-06  10:20:00
@@ -461,7 +455,7 @@ End-Date: 2026-11-06  10:22:01
 	}
 }
 
-// 交叉核对不一致(history-info 说的是别的事务)→ 不许赌序号,退回退化计划。
+// Cross-check mismatch (history-info describes another transaction) -> never gamble on the sequence number; fall back to degraded plan.
 func TestPlan_AptNativeUndoCrossCheckMismatchFallsBack(t *testing.T) {
 	fc := newFakeCommands()
 	fc.out["apt-get --version"] = "apt 3.2.1 (amd64)\n"
@@ -489,7 +483,7 @@ func TestPlan_AptNativeUndoCrossCheckMismatchFallsBack(t *testing.T) {
 	}
 }
 
-// history-info 失败同样是"核对不了"→ 退回退化计划,不猜。
+// history-info failure is also "cannot verify" -> fall back to degraded plan, no guessing.
 func TestPlan_AptNativeUndoHistoryInfoErrorFallsBack(t *testing.T) {
 	fc := newFakeCommands()
 	fc.out["apt-get --version"] = "apt 3.2.1 (amd64)\n"
@@ -508,7 +502,7 @@ func TestPlan_AptNativeUndoHistoryInfoErrorFallsBack(t *testing.T) {
 	}
 }
 
-// 日志里已经没有句柄指向的 Start-Date(轮转 / 换机器)→ 计划失败,不猜。
+// Start-Date referenced by the handle is no longer in the log (rotation / different machine) -> plan fails, no guessing.
 func TestPlan_AptLogEntryMissing(t *testing.T) {
 	fc := aptFallbackFake()
 	withFakeCommands(t, fc)
@@ -521,8 +515,8 @@ func TestPlan_AptLogEntryMissing(t *testing.T) {
 	}
 }
 
-// 句柄里的包名不在该条目的变更集合里 → 计划失败:句柄与日志对不上时,
-// 拿句柄里的名字去卸载等于删错东西。
+// Handle's package name is not in that entry's change set -> plan fails: when handle and log disagree,
+// removing by the handle's name would delete the wrong thing.
 func TestPlan_AptLogPackageNotInEntry(t *testing.T) {
 	fc := aptFallbackFake()
 	withFakeCommands(t, fc)
@@ -540,7 +534,7 @@ func TestPlan_AptLogPackageNotInEntry(t *testing.T) {
 	}
 }
 
-// 日志读不了 → fail-closed(没有日志就证明不了任何事)。
+// Log unreadable -> fail closed (without a log nothing can be proven).
 func TestPlan_AptLogUnreadable(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 	withAptLogError(t, errors.New("no such file"))
@@ -551,7 +545,7 @@ func TestPlan_AptLogUnreadable(t *testing.T) {
 	}
 }
 
-// 句柄形状不合法 → 计划失败,且不产生半截计划。
+// Malformed handle -> plan fails and no partial plan is produced.
 func TestPlan_AptLogMalformedHandle(t *testing.T) {
 	for _, id := range []string{
 		"apt-log:notanumber:nginx",
@@ -575,8 +569,8 @@ func TestPlan_AptLogMalformedHandle(t *testing.T) {
 	}
 }
 
-// dpkg 的 Conffiles 每行是 " <路径> <md5|newconffile> [obsolete|remove-on-upgrade]":
-// 前导空格与 md5 都不是路径。
+// Each dpkg Conffiles line is " <path> <md5|newconffile> [obsolete|remove-on-upgrade]":
+// neither leading whitespace nor md5 is part of the path.
 func TestParseConffiles_RealDpkgShape(t *testing.T) {
 	out := strings.Join([]string{
 		" /etc/a.conf " + conffileMD5Nginx,
@@ -595,7 +589,7 @@ func TestParseConffiles_RealDpkgShape(t *testing.T) {
 	}
 }
 
-// 第二段必须是 32 位小写十六进制或 newconffile;第三段只能是两个状态词之一。
+// The second field must be 32 lowercase hex digits or newconffile; the third can only be one of the two status words.
 func TestParseConffiles_RejectsMalformedLines(t *testing.T) {
 	for name, line := range map[string]string{
 		"只有路径":     " /etc/a.conf",
@@ -613,7 +607,7 @@ func TestParseConffiles_RejectsMalformedLines(t *testing.T) {
 	}
 }
 
-// service 句柄 → 反向动词(恢复到 apply 之前的状态)。
+// service handle -> reverse verbs (restore to pre-apply state).
 func TestPlan_ServiceReverseVerb(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 
@@ -641,7 +635,7 @@ func TestPlan_ServiceReverseVerb(t *testing.T) {
 	}
 }
 
-// 前置状态是 active/enabled → 反向动词是 start/enable。
+// Prior state active/enabled -> reverse verbs start/enable.
 func TestPlan_ServiceReverseVerbActive(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 
@@ -664,7 +658,7 @@ func TestPlan_ServiceReverseVerbActive(t *testing.T) {
 	}
 }
 
-// 认不出来的句柄 → 拒绝(fail-closed,不猜)。
+// Unrecognized handle -> reject (fail closed, no guessing).
 func TestPlan_RejectsUnknownHandle(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 
@@ -675,7 +669,7 @@ func TestPlan_RejectsUnknownHandle(t *testing.T) {
 	}
 }
 
-// 命令不在白名单 → 计划生成失败(fail-closed)。
+// Command outside whitelist -> plan generation fails (fail closed).
 func TestPlan_RejectsDisallowedCommand(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 
@@ -684,7 +678,7 @@ func TestPlan_RejectsDisallowedCommand(t *testing.T) {
 	}
 }
 
-// 计划哈希必须稳定且只随计划内容变。
+// Plan hash must be stable and depend only on plan contents.
 func TestPlan_HashIsStable(t *testing.T) {
 	withFakeCommands(t, newFakeCommands())
 

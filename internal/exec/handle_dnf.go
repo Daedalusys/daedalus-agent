@@ -20,10 +20,10 @@ import (
 // package and started after the apply began; an id from any other
 // transaction is a wrong rollback anchor.
 
-// dnfHistoryEntry 是 dnf history --json 里的一条事务。
+// dnfHistoryEntry is one transaction in dnf history --json.
 //
-// Packages 用 RawMessage:dnf 的 packages 字段在不同版本里是字符串数组也
-// 可能是对象数组,固定成一种形状会让整个历史解析直接失败。
+// Packages uses RawMessage: dnf's packages field varies by version as a string array or
+// an object array, and fixing one shape would make the whole history parse fail.
 type dnfHistoryEntry struct {
 	ID             int64           `json:"id"`
 	CommandLine    string          `json:"command_line"`
@@ -31,13 +31,13 @@ type dnfHistoryEntry struct {
 	TransBeginTime int64           `json:"trans_begin_time"`
 }
 
-// captureDnfHandle 找本次 apply 对应的 dnf 事务 id。
+// captureDnfHandle finds the dnf transaction id corresponding to this apply.
 //
-// 匹配不到就返回空句柄 + nil:拿不到锚点不是错误,但绝不是"随便挑一个"
-// ——回滚错的事务比没有回滚更糟。
+// If no match, return an empty handle + nil: no anchor is not an error, but never "pick one at random"
+// — rolling back the wrong transaction is worse than no rollback.
 //
-// dnf4(Alma 9/10 的 4.14 / 4.20)不认 `--json`:那是 dnf5 的东西,在 dnf4 上
-// 是 exit 2 的 usage。所以 JSON 走不通时退回文本界面,而不是把整条路径判死。
+// dnf4 (Alma 9/10's 4.14 / 4.20) does not accept `--json`: that is dnf5, and on dnf4 it is an exit 2 usage
+// error. So when JSON fails, fall back to the text UI instead of failing the whole path.
 func captureDnfHandle(ctx context.Context, pkg string, since time.Time) (string, error) {
 	out, err := runCmd(ctx, "dnf", "history", "--json")
 	if err == nil {
@@ -52,15 +52,15 @@ func captureDnfHandle(ctx context.Context, pkg string, since time.Time) (string,
 	return captureDnfHandleText(ctx, pkg, since)
 }
 
-// dnfTextCandidates 是最多回查几条 `dnf history info`:本次 apply 的事务一定
-// 在最近的几条里,往更早翻只会把"回滚错事务"的风险翻出来。
+// dnfTextCandidates is the maximum number of `dnf history info` lookups: this apply's transaction must be
+// among the most recent entries, and looking further back only risks "rolling back the wrong transaction".
 const dnfTextCandidates = 5
 
-// captureDnfHandleText 走 dnf4 的文本界面取事务 id。
+// captureDnfHandleText gets the transaction id through dnf4's text UI.
 //
-// `dnf history list` 只给 id 与截断的命令行,包清单要再问 `history info`;
-// 任一候选解析不出时间就跳过它(不猜),全部不匹配才报错 —— 两条路径都拿不到
-// 锚点时 APPLY 会把错误记下来并返回空句柄。
+// `dnf history list` gives only id and truncated command line; package lists require asking `history info`;
+// skip any candidate whose time cannot be parsed (no guessing), and only error when none match — being unable to get
+// an anchor from either path makes APPLY record the error and return an empty handle.
 func captureDnfHandleText(ctx context.Context, pkg string, since time.Time) (string, error) {
 	out, err := runCmd(ctx, "dnf", "history", "list")
 	if err != nil {
@@ -82,7 +82,7 @@ func captureDnfHandleText(ctx context.Context, pkg string, since time.Time) (str
 		if !ok || !e.mentions(pkg) {
 			continue
 		}
-		// 时间窗与 JSON 路径同语义:秒级时间戳留 5s 余量。
+		// Same time-window semantics as the JSON path: 5s slack for second-granularity timestamps.
 		if !e.Begin.IsZero() && !since.IsZero() && e.Begin.Unix() < since.Unix()-5 {
 			continue
 		}
@@ -91,9 +91,9 @@ func captureDnfHandleText(ctx context.Context, pkg string, since time.Time) (str
 	return "", fmt.Errorf("exec: dnf history has no transaction for package %q", pkg)
 }
 
-// dnfHistoryIDs 从 `dnf history list` 的表格里取事务 id,按大→小排好。
+// dnfHistoryIDs extracts transaction ids from the `dnf history list` table, sorted descending.
 //
-// 首列是 id,其余列是命令行/时间/动作;表头与分隔线首列不是数字,自然跳过。
+// The first column is id; remaining columns are command line/time/action; headers and separators are non-numeric in the first column and skipped naturally.
 func dnfHistoryIDs(out string) []int64 {
 	seen := make(map[int64]struct{})
 	var ids []int64
@@ -116,30 +116,30 @@ func dnfHistoryIDs(out string) []int64 {
 	return ids
 }
 
-// dnfTextEntry 是 `dnf history info`(文本)里回滚要用的字段。
+// dnfTextEntry holds the fields rollback needs from `dnf history info` (text).
 type dnfTextEntry struct {
 	Begin       time.Time
 	CommandLine string
 	Packages    []string
 }
 
-// dnf history info 的键与冒号之间是多列空格,值里也可能带空格:宽松匹配。
+// dnf history info has multiple spaces between keys and colons, and values may contain spaces: match loosely.
 var (
 	reDnfBeginTime   = regexp.MustCompile(`^\s*Begin time\s*:\s*(.+?)\s*$`)
 	reDnfCommandLine = regexp.MustCompile(`^\s*Command Line\s*:\s*(.*)$`)
 )
 
-// parseDnfHistoryInfo 解析 `dnf history info <id>` 的文本输出。
+// parseDnfHistoryInfo parses `dnf history info <id>` text output.
 //
-// 第二个返回值报告 Begin time 是否解析成功:时间解析不了就不能把这条当锚点。
-// Packages Altered 段里每行是 "<动作> <nevra> <仓库>",包名从 nevra 剥。
+// The second return value reports whether Begin time parsed: an unparseable time cannot be an anchor.
+// Each line in the Packages Altered section is "<action> <nevra> <repo>"; package names are stripped from nevra.
 func parseDnfHistoryInfo(out string) (dnfTextEntry, bool) {
 	var e dnfTextEntry
 	haveBegin := false
 	inPackages := false
 	for _, line := range strings.Split(out, "\n") {
 		if m := reDnfBeginTime.FindStringSubmatch(line); m != nil {
-			// dnf 打印的是宿主本地时间;用 UTC 解析会让时间窗按秒错位。
+			// dnf prints host local time; parsing as UTC would shift the time window by seconds.
 			t, err := time.ParseInLocation("Mon Jan _2 15:04:05 2006", m[1], time.Local)
 			if err != nil {
 				return dnfTextEntry{}, false
@@ -159,7 +159,7 @@ func parseDnfHistoryInfo(out string) (dnfTextEntry, bool) {
 		if !inPackages {
 			continue
 		}
-		// 段结束:回到顶格的其他键(如 Scriptlet output)。
+		// End of section: a non-indented key (e.g. Scriptlet output).
 		if trimmed != "" && line[0] != ' ' && line[0] != '\t' {
 			inPackages = false
 			continue
@@ -175,7 +175,7 @@ func parseDnfHistoryInfo(out string) (dnfTextEntry, bool) {
 	return e, haveBegin
 }
 
-// mentions 报告这条事务是否动过 pkg:命令行或包清单提到都算。
+// mentions reports whether this transaction touched pkg: either the command line or package list mentioning it counts.
 func (e dnfTextEntry) mentions(pkg string) bool {
 	if pkg == "" {
 		return true
@@ -191,18 +191,18 @@ func (e dnfTextEntry) mentions(pkg string) bool {
 	return false
 }
 
-// dnfNevraName 从 NEVRA("acl-2.4.0-1.el9_8.x86_64")里取出包名。
+// dnfNevraName extracts the package name from NEVRA ("acl-2.4.0-1.el9_8.x86_64").
 //
-// 包名自己可以带 '-'("python3-dnf-plugins-core"),所以从右边剥:先去掉
-// .arch,再去掉 release 和 version,剩下的才是名字。epoch 有两种位置
-// ("1:foo-..." 与 "foo-1:..."),都要先剥掉,别让它混进包名。剥不出合法
-// 名字返回空串(跳过这一行,不猜)。
+// The package name itself can contain '-' ("python3-dnf-plugins-core"), so strip from the right: remove
+// .arch, then release and version, leaving the name. Epoch has two positions
+// ("1:foo-..." and "foo-1:..."), both must be stripped so it does not enter the package name. If no valid
+// name remains, return empty (skip this line, no guessing).
 func dnfNevraName(nevra string) string {
 	s := strings.TrimSpace(nevra)
 	if i := strings.LastIndex(s, "."); i >= 0 {
 		s = s[:i] // .arch
 	}
-	// "foo-1:1.0-1.el40":epoch 在名字与版本之间,名字已经在它之前。
+	// "foo-1:1.0-1.el40": epoch is between name and version, and the name is already before it.
 	if i := strings.Index(s, ":"); i > 0 && !isDigits(s[:i]) {
 		dash := strings.LastIndex(s[:i], "-")
 		if dash > 0 && isDigits(s[dash+1:i]) {
@@ -222,7 +222,7 @@ func dnfNevraName(nevra string) string {
 	return validDnfName(s)
 }
 
-// validDnfName 只放行包管理器认得的名字;剥错了就当这一行解析失败。
+// validDnfName only allows names the package manager recognizes; if stripping went wrong, treat the line as unparsable.
 func validDnfName(s string) string {
 	if s == "" || !pkgquery.IsValidPackageName(s) {
 		return ""
@@ -230,7 +230,6 @@ func validDnfName(s string) string {
 	return s
 }
 
-// isDigits 报告 s 是否全为十进制数字且非空。
 func isDigits(s string) bool {
 	if s == "" {
 		return false
@@ -243,9 +242,9 @@ func isDigits(s string) bool {
 	return true
 }
 
-// parseDnfHistory 解析 dnf history --json。
+// parseDnfHistory parses dnf history --json.
 //
-// 外层形状有两种:顶层数组,或带 history 字段的对象。两种都认。
+// There are two outer shapes: a top-level array, or an object with a history field. Both are accepted.
 func parseDnfHistory(out string) ([]dnfHistoryEntry, error) {
 	trimmed := strings.TrimSpace(out)
 	if trimmed == "" {
@@ -264,8 +263,8 @@ func parseDnfHistory(out string) ([]dnfHistoryEntry, error) {
 	return nil, fmt.Errorf("exec: cannot parse dnf history output")
 }
 
-// matchDnfTransaction 选出本次 apply 对应的事务:包名对得上,且不早于
-// apply 开始的时间窗。取 id 最大的那条 —— 刚发生的变更在历史里排在最后。
+// matchDnfTransaction selects the transaction for this apply: package name matches and not older than
+// the apply start time window. Take the one with the largest id — a just-happened change is last in history.
 func matchDnfTransaction(entries []dnfHistoryEntry, pkg string, since time.Time) (int64, bool) {
 	var best int64
 	found := false
@@ -276,7 +275,7 @@ func matchDnfTransaction(entries []dnfHistoryEntry, pkg string, since time.Time)
 		if !entryMentionsPkg(e, pkg) {
 			continue
 		}
-		// 时间窗:dnf 的事务时间戳是秒级,留 5s 余量给取整误差。
+		// Time window: dnf transaction timestamps are second-granularity; leave 5s slack for rounding error.
 		if e.TransBeginTime > 0 && !since.IsZero() && e.TransBeginTime < since.Unix()-5 {
 			continue
 		}
@@ -287,10 +286,10 @@ func matchDnfTransaction(entries []dnfHistoryEntry, pkg string, since time.Time)
 	return best, found
 }
 
-// entryMentionsPkg 报告这条事务是否动过目标包。
+// entryMentionsPkg reports whether this transaction touched the target package.
 //
-// 事务里完全没有包信息时**不排除**它:信息缺失不等于对不上,再由时间窗
-// 与"取最新一条"兜底;反过来把信息不全的事务一律排除,会漏掉真实的锚点。
+// If a transaction has no package info at all, do **not** exclude it: missing info is not a mismatch, and the time window
+// plus "take the newest" is the fallback; excluding incomplete transactions would miss real anchors.
 func entryMentionsPkg(e dnfHistoryEntry, pkg string) bool {
 	if pkg == "" {
 		return true
@@ -310,7 +309,7 @@ func entryMentionsPkg(e dnfHistoryEntry, pkg string) bool {
 	return false
 }
 
-// dnfEntryPackages 取出事务里的包名(字符串数组或对象数组都认)。
+// dnfEntryPackages extracts package names from the transaction (accepts string or object arrays).
 func dnfEntryPackages(raw json.RawMessage) []string {
 	if len(raw) == 0 {
 		return nil

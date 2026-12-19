@@ -17,13 +17,13 @@ import (
 // package's conffiles; anything no dpkg file list can prove stays in the
 // human_review_required MANUAL step instead of an executable step.
 
-// readAptHistoryLog 是读 apt 历史日志的注入缝(生产即 exec.ReadAptHistoryLog)。
+// readAptHistoryLog is the injection seam for reading the apt history log (production: exec.ReadAptHistoryLog).
 var readAptHistoryLog = exec.ReadAptHistoryLog
 
-// buildAptPlan 按 apt-log 句柄生成计划。
+// buildAptPlan builds a plan from an apt-log handle.
 //
-// 句柄只带 Start-Date 与目标包;计划期重新读日志精确定位条目:找不到、或
-// 包不在该条目的变更集合里,都 fail-closed —— 拿不准是哪次变更就不动手。
+// The handle carries only Start-Date and the target package; plan time re-reads the log to locate the entry precisely: if it cannot be found, or the
+// package is not in that entry's change set, fail closed — when unsure which change it was, do nothing.
 func buildAptPlan(ctx context.Context, handle, id string, allower CommandAllower) (Plan, error) {
 	startUnix, pkg, err := parseAptLogHandleID(id)
 	if err != nil {
@@ -44,9 +44,9 @@ func buildAptPlan(ctx context.Context, handle, id string, allower CommandAllower
 	if err != nil {
 		return Plan{}, err
 	}
-	// 序号只在"日志位置 == apt 的历史编号"时成立(logrotate 后不一定),
-	// 所以必须拿 history-info 的 Start time 交叉核对;核对不上就退回退化
-	// 计划 —— 用错序号会撤销别的事务。
+	// The sequence number is valid only when "log position == apt history number" (not always after logrotate),
+	// so it must be cross-checked against history-info's Start time; on mismatch, fall back to the degraded
+	// plan — using the wrong number would undo another transaction.
 	if native && aptEntryMatchesHistoryInfo(entry, idx) {
 		undoID := strconv.Itoa(idx)
 		cmd := aptUndoCommand(undoID)
@@ -68,15 +68,15 @@ func buildAptPlan(ctx context.Context, handle, id string, allower CommandAllower
 	return buildAptDegradedPlan(handle, pkg, allower)
 }
 
-// buildAptDegradedPlan 是老 apt 的退化计划:卸载 → 删残留 conffiles → 人工核对。
+// buildAptDegradedPlan is the degraded plan for old apt: remove -> delete residual conffiles -> manual check.
 //
-// 为什么两步而不是直接 purge:purge 是包管理器自己的一次销毁动作,人审时看不到
-// 它到底会删哪些路径。拆成 remove + rm conffiles 之后,删除目标就在计划里
-// 逐条列出,且每条都能被 dpkg 的文件清单证明。
+// Why two steps instead of purge directly: purge is one destructive action inside the package manager, and human review cannot see
+// which paths it would delete. After splitting into remove + rm conffiles, deletion targets are listed one by one in the plan,
+// and every one is provable by dpkg's file manifest.
 func buildAptDegradedPlan(handle, pkg string, allower CommandAllower) (Plan, error) {
-	// 两条只读查询就是"凭什么删"的全部证据:包声明拥有的文件清单 + dpkg 记为
-	// 配置文件的那些路径。任何一条查不到都整份计划失败 —— 只出一半证据的计划
-	// 会让人在"看起来完整"的步骤上点同意。
+	// The two read-only queries are all the evidence for "why delete": the package's declared file listing + the paths dpkg records as
+	// config files. If either query fails, the whole plan fails — a plan with half the evidence
+	// would make a human approve steps that "look complete".
 	owned, err := dpkgOwnedPaths(pkg)
 	if err != nil {
 		return Plan{}, fmt.Errorf("%w: %v", ErrPlanUnsupported, err)
@@ -98,8 +98,8 @@ func buildAptDegradedPlan(handle, pkg string, allower CommandAllower) (Plan, err
 		Handle:      handle,
 	}}
 
-	// 只删 conffiles:apt-get remove 已经删掉非配置文件,残留下来的正是它们;
-	// 删别的就是删 dpkg 没声明拥有的东西。
+	// Only delete conffiles: apt-get remove already removes non-config files, leaving exactly these;
+	// deleting anything else would delete things dpkg never declared it owns.
 	deletable, unprovable := provableDeletePaths(conffiles, owned)
 	if len(deletable) > 0 {
 		rmCmd := "rm -rf " + strings.Join(deletable, " ")
@@ -131,10 +131,10 @@ func buildAptDegradedPlan(handle, pkg string, allower CommandAllower) (Plan, err
 	return Plan{Handle: handle, Steps: steps}, nil
 }
 
-// dpkgOwnedPaths 查 dpkg 里该包**声明拥有**的完整路径清单。
+// dpkgOwnedPaths queries dpkg for the full path listing the package **declares it owns**.
 //
-// 这是"凭什么删"的唯一证明来源:-L 列的是包自己的文件清单,不是"磁盘上
-// 恰好有这些路径"。查不到就报错,不用空清单冒充"这个包没有文件"。
+// This is the only source of proof for "why delete": -L lists the package's own file manifest, not "paths that
+// happen to exist on disk". Error if unavailable; never use an empty list to pretend "the package has no files".
 func dpkgOwnedPaths(pkg string) ([]string, error) {
 	out, err := runCommandOutput("dpkg-query", "-L", pkg)
 	if err != nil {
@@ -143,7 +143,7 @@ func dpkgOwnedPaths(pkg string) ([]string, error) {
 	return parsePathList(string(out)), nil
 }
 
-// dpkgConffiles 查 dpkg 记为配置文件(conffile)的路径。
+// dpkgConffiles queries paths dpkg records as config files (conffiles).
 func dpkgConffiles(pkg string) ([]string, error) {
 	out, err := runCommandOutput("dpkg-query", "-W", "-f=${Conffiles}\\n", pkg)
 	if err != nil {
@@ -152,7 +152,6 @@ func dpkgConffiles(pkg string) ([]string, error) {
 	return parseConffiles(string(out))
 }
 
-// parsePathList 把 dpkg 的逐行清单变成路径切片。
 func parsePathList(out string) []string {
 	var paths []string
 	for _, line := range strings.Split(out, "\n") {
@@ -165,18 +164,18 @@ func parsePathList(out string) []string {
 	return paths
 }
 
-// parseConffiles 解析 dpkg 的 ${Conffiles} 输出。
+// parseConffiles parses dpkg's ${Conffiles} output.
 //
-// 真机形状(dpkg 1.21,cat -A 核过)是:
+// The real-machine shape (dpkg 1.21, checked with cat -A) is:
 //
-//	<路径> <md5|newconffile> [obsolete|remove-on-upgrade]
+//	<path> <md5|newconffile> [obsolete|remove-on-upgrade]
 //
-// 前导空格是控制文件续行的格式;第二段是 .deb 里的 md5(该文件不在 .deb 里
-// 时是字面量 newconffile),第三段才是 dpkg 的记账状态。把 md5 当状态词、
-// 或只认两个旧状态词,都会让整条计划在真机上失败(第一版就是这样)。
+// Leading whitespace is the control-file continuation format; the second field is the md5 in the .deb (the literal
+// newconffile when the file is not in the .deb), and the third field is dpkg's bookkeeping status. Treating the md5 as a status word,
+// or recognizing only the two old status words, would make the whole plan fail on real hosts (that is what the first version did).
 //
-// 路径里的空白等特殊字符 dpkg 已转义成 \ddd,所以按空白切词是安全的。
-// 切不出这个形状的行一律报错:拿前缀当路径去 rm,删掉的可能是别的包的文件。
+// dpkg already escapes whitespace and other special characters in paths as \ddd, so splitting on whitespace is safe.
+// Any line that does not match this shape is an error: taking a prefix as a path for rm could delete another package's file.
 func parseConffiles(out string) ([]string, error) {
 	var paths []string
 	for _, line := range strings.Split(out, "\n") {
@@ -201,8 +200,8 @@ func parseConffiles(out string) ([]string, error) {
 	return paths, nil
 }
 
-// isConffileChecksum 报告第二段是否是 dpkg 记的校验和:32 位小写十六进制,
-// 或 "newconffile"(该文件不在 .deb 里,由维护者脚本生成)。
+// isConffileChecksum reports whether the second field is dpkg's recorded checksum: 32 lowercase hex digits,
+// or "newconffile" (the file is not in the .deb, generated by maintainer scripts).
 func isConffileChecksum(s string) bool {
 	if s == "newconffile" {
 		return true
@@ -219,16 +218,15 @@ func isConffileChecksum(s string) bool {
 	return true
 }
 
-// isConffileStatus 报告 dpkg 记在 conffile 记录后的状态词。
 func isConffileStatus(s string) bool {
 	return s == "obsolete" || s == "remove-on-upgrade"
 }
 
-// unescapeDpkgPath 还原 dpkg 清单里 \ddd(三位八进制)形式的转义。
+// unescapeDpkgPath decodes \ddd (three octal digits) escapes in dpkg listings.
 //
-// dpkg 用这套编码把空白、反斜杠等写进逐行清单(\040 是空格,\134 是反斜杠);
-// 不还原的话,删除路径与拥有清单会各自带一身转义,永远对不上,白名单与归属
-// 校验都会误判。
+// dpkg uses this encoding for whitespace, backslashes, etc. in line listings (\040 is space, \134 is backslash);
+// without decoding, delete paths and ownership lists each carry escapes and never match, so the whitelist and ownership
+// check both misjudge.
 func unescapeDpkgPath(s string) string {
 	if !strings.Contains(s, `\`) {
 		return s
@@ -251,19 +249,16 @@ func unescapeDpkgPath(s string) string {
 	return b.String()
 }
 
-// isOctDigit 报告 c 是否是八进制数字(dpkg 的 \ddd 转义只认 0-7)。
 func isOctDigit(c byte) bool { return c >= '0' && c <= '7' }
 
-// provableDeletePaths 从 conffiles 里挑出"能证明归属、也能安全写进 rm argv"
-// 的路径。
+// provableDeletePaths selects paths from conffiles whose ownership is provable and that can be safely written into rm argv.
 //
-// 归属判定只有一种:路径必须**完全等于** dpkg 记为 conffile 的某条记录,并且
-// 精确出现在 dpkg-query -L 的清单里 —— 两份 dpkg 记录互相印证。不做前缀
-// 匹配,也不认目录:dpkg-query -L 本来就会列出 /etc、/usr 这些目录,按目录
-// 前缀放行等于把"按包清理"变成"按任意目录清理"。
+// There is only one ownership criterion: the path must be **exactly equal** to a dpkg-recorded conffile entry and appear exactly
+// in the dpkg-query -L listing — two dpkg records cross-checking each other. No prefix matching, and no directories: dpkg-query -L
+// already lists directories like /etc and /usr, and allowing a directory prefix would turn "clean up by package" into "clean up by arbitrary directory".
 //
-// 被挑掉的路径进第二个返回值:它们没法自动删,但必须让人看见,而不是静悄悄
-// 留在磁盘上假装删过了。
+// Rejected paths go into the second return value: they cannot be deleted automatically, but humans must see them rather than
+// leaving them silently on disk pretending they were deleted.
 func provableDeletePaths(conffiles, owned []string) (deletable, skipped []string) {
 	ownedSet := make(map[string]struct{}, len(owned))
 	for _, o := range owned {
@@ -279,8 +274,8 @@ func provableDeletePaths(conffiles, owned []string) (deletable, skipped []string
 			skipped = append(skipped, p)
 			continue
 		}
-		// rm 白名单只认绝对路径、且路径里不能有空白:表达不了的路径不能硬塞,
-		// 否则整条删除步会被白名单拒掉。
+		// The rm whitelist accepts only absolute paths with no whitespace: paths it cannot express must not be forced in,
+		// or the whole delete step would be rejected by the whitelist.
 		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t\n") {
 			skipped = append(skipped, p)
 			continue
@@ -290,18 +285,18 @@ func provableDeletePaths(conffiles, owned []string) (deletable, skipped []string
 	return deletable, skipped
 }
 
-// aptUndoCommand 是 apt ≥ 3.2 原生撤销的命令形状。
+// aptUndoCommand is the native undo command shape for apt >= 3.2.
 //
-// 收在一个函数里:apt 各版本的子命令命名并不统一,真机核实后只改这里,
-// 计划生成与命令白名单都不用动。
+// Collected in one function: apt subcommand names vary by version; after real-machine verification only this changes, and
+// plan generation and the command whitelist need not change.
 func aptUndoCommand(id string) string {
 	return "apt history-undo " + id
 }
 
-// aptSupportsUndo 报告宿主的 apt 是否自带历史撤销(≥ 3.2)。
+// aptSupportsUndo reports whether the host's apt includes history undo (>= 3.2).
 //
-// 判不出来就报错而不是"当作老版本走退化路径":退化路径会卸载包,猜错方向
-// 的代价比拒绝一次回滚大。
+// If undetectable, error rather than "treat as old version and take the degraded path": the degraded path removes packages, and guessing the wrong
+// direction costs more than rejecting one rollback.
 func aptSupportsUndo() (bool, error) {
 	out, err := runCommandOutput("apt-get", "--version")
 	if err != nil {
@@ -314,7 +309,7 @@ func aptSupportsUndo() (bool, error) {
 	return major > 3 || (major == 3 && minor >= 2), nil
 }
 
-// parseAptLogHandleID 拆 apt-log 句柄的 id:<start-unix>:<pkg>。
+// parseAptLogHandleID splits an apt-log handle id: <start-unix>:<pkg>.
 func parseAptLogHandleID(id string) (int64, string, error) {
 	rawStart, pkg, ok := strings.Cut(id, ":")
 	if !ok {
@@ -330,10 +325,10 @@ func parseAptLogHandleID(id string) (int64, string, error) {
 	return start, pkg, nil
 }
 
-// findAptLogEntry 按 Start-Date 精确定位日志条目,并给出它在日志里的 0-based
-// 位置(apt ≥ 3.2 的 history-info 编号就是它)。
+// findAptLogEntry locates the log entry by exact Start-Date and returns its 0-based position
+// in the log (apt >= 3.2's history-info number is that position).
 //
-// 用 Start-Date 而不是序号:序号会被 logrotate 平移,Start-Date 不会。
+// Use Start-Date rather than sequence number: logrotate shifts sequence numbers, Start-Date does not.
 func findAptLogEntry(entries []exec.AptLogEntry, startUnix int64) (int, exec.AptLogEntry, bool) {
 	for i, e := range entries {
 		if e.StartDate.Unix() == startUnix {
@@ -343,7 +338,6 @@ func findAptLogEntry(entries []exec.AptLogEntry, startUnix int64) (int, exec.Apt
 	return 0, exec.AptLogEntry{}, false
 }
 
-// aptLogEntryHasPackage 报告这条日志条目是否动过 pkg。
 func aptLogEntryHasPackage(e exec.AptLogEntry, pkg string) bool {
 	for _, p := range e.Packages {
 		if p == pkg {
@@ -353,10 +347,10 @@ func aptLogEntryHasPackage(e exec.AptLogEntry, pkg string) bool {
 	return false
 }
 
-// aptEntryMatchesHistoryInfo 用 apt 自己的 history-info 交叉核对日志序号。
+// aptEntryMatchesHistoryInfo cross-checks the log index against apt's own history-info.
 //
-// 第二个返回值来自 history-info 的 "Start time":只有它与日志条目的
-// Start-Date 完全一致,才能确认"日志位置 idx"就是"事务 idx"。
+// The second return value comes from history-info's "Start time": only when it exactly matches the log entry's
+// Start-Date can we confirm "log position idx" is "transaction idx".
 func aptEntryMatchesHistoryInfo(entry exec.AptLogEntry, idx int) bool {
 	out, err := runCommandOutput("apt", "history-info", strconv.Itoa(idx))
 	if err != nil {
@@ -366,7 +360,6 @@ func aptEntryMatchesHistoryInfo(entry exec.AptLogEntry, idx int) bool {
 	return ok && start.Equal(entry.StartDate)
 }
 
-// aptHistoryInfoStart 从 history-info 的输出里取 "Start time"。
 func aptHistoryInfoStart(out string) (time.Time, bool) {
 	for _, line := range strings.Split(out, "\n") {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Start time:")
@@ -382,11 +375,11 @@ func aptHistoryInfoStart(out string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// aptHistoryPackage 从句柄取这次变更动的是哪个包。
+// aptHistoryPackage gets which package this change touched from the handle.
 //
-// 包名从日志条目复核:句柄里的 pkg 必须真的出现在该条目的变更集合里,否则
-// 句柄与日志对不上(旧机器 / 轮转后重号),不能拿它去卸载 —— "猜一个包"
-// 等于删错东西。
+// Re-verify the package name from the log entry: the handle's pkg must actually appear in that entry's change set, otherwise
+// the handle and log disagree (old machine / renumbered after rotation), and it must not be used for removal — "guessing a package"
+// would delete the wrong thing.
 func aptHistoryPackage(id string) (string, error) {
 	startUnix, pkg, err := parseAptLogHandleID(id)
 	if err != nil {
@@ -406,7 +399,6 @@ func aptHistoryPackage(id string) (string, error) {
 	return pkg, nil
 }
 
-// parseAptVersion 从 "apt 2.4.11 (amd64)" 里取 major.minor。
 func parseAptVersion(out string) (major, minor int, ok bool) {
 	for _, line := range strings.Split(out, "\n") {
 		for _, f := range strings.Fields(line) {

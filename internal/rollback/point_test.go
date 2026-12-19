@@ -27,8 +27,8 @@ func TestPointFor(t *testing.T) {
 	}
 }
 
-// TestPointFor_DelegatesToObjectmodel 钉住"回滚点表只有一份":本包的 PointFor
-// 必须与 SDK 的 objectmodel.HasRollbackPoint 逐 kind 一致,不得各说各话。
+// TestPointFor_DelegatesToObjectmodel pins that there is only one rollback-point table: this package's PointFor
+// must match the SDK's objectmodel.HasRollbackPoint for every kind, not disagree.
 func TestPointFor_DelegatesToObjectmodel(t *testing.T) {
 	for _, kind := range objectmodel.AllKinds() {
 		want := PointNone
@@ -41,7 +41,7 @@ func TestPointFor_DelegatesToObjectmodel(t *testing.T) {
 	}
 }
 
-// 旧 file spec(只有 content)仍是单文件回滚点:目录后端不能拿来处理它。
+// A legacy file spec (content only) is still a single-file rollback point; the directory backend cannot handle it.
 func TestPointForIntent_FileLegacyIsPointFile(t *testing.T) {
 	got := PointForIntent(&agentv1.ApplyIntentRequest{
 		Kind: "file", Target: "/etc/app.conf", SpecJson: `{"content":"x"}`,
@@ -51,7 +51,7 @@ func TestPointForIntent_FileLegacyIsPointFile(t *testing.T) {
 	}
 }
 
-// 带 entries 的 file spec 是目录根:回滚点必须升成 PointTree。
+// A file spec with entries is a directory root: the rollback point must upgrade to PointTree.
 func TestPointForIntent_FileEntriesIsPointTree(t *testing.T) {
 	got := PointForIntent(&agentv1.ApplyIntentRequest{
 		Kind: "file", Target: "/etc/nginx",
@@ -62,7 +62,7 @@ func TestPointForIntent_FileEntriesIsPointTree(t *testing.T) {
 	}
 }
 
-// 非 file kind 的判定不因 spec 内容改变。
+// Non-file kinds are unaffected by spec contents.
 func TestPointForIntent_NonFileKindsUnchanged(t *testing.T) {
 	cases := []struct {
 		kind string
@@ -79,8 +79,8 @@ func TestPointForIntent_NonFileKindsUnchanged(t *testing.T) {
 	}
 }
 
-// spec 解析不了时退回单文件回滚点:看不出版本形状就按最保守的
-// 「先快照再写」处理,不能判成「没有回滚点」后裸写。
+// An unparseable spec falls back to the single-file rollback point: when the version shape is unknown, use the
+// conservative "snapshot before write" behavior, never "no rollback point" followed by a bare write.
 func TestPointForIntent_InvalidSpecFallsBackToFilePoint(t *testing.T) {
 	if got := PointForIntent(&agentv1.ApplyIntentRequest{Kind: "file", SpecJson: `{"contents":"typo"}`}); got != PointFile {
 		t.Errorf("PointForIntent(invalid spec) = %v, want PointFile", got)

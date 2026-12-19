@@ -1,8 +1,8 @@
 // Tests for the rollback package's SelectBackend function.
 //
-// SelectBackend 有两个输入:回滚点形态(Point)与宿主能力
-// (snapshot_capability)。回滚点决定"这次变更有没有还原手段",宿主能力只在
-// PointVolume 时决定"用哪种手段",PointFile 恒走内建 copy。
+// SelectBackend has two inputs: the rollback-point shape (Point) and host capability
+// (snapshot_capability). The point decides whether the change has a restore mechanism; host capability only
+// chooses the mechanism for PointVolume; PointFile always uses the built-in copy backend.
 package rollback
 
 import (
@@ -15,8 +15,8 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// TestSelectBackendByPointAndCapability 钉住 Review Focus 前两条:
-// file 在 LVM 宿主上仍走 copy;PointNone 一律拒绝。
+// TestSelectBackendByPointAndCapability pins the first two Review Focus rules:
+// file still uses copy on an LVM host; PointNone is always rejected.
 func TestSelectBackendByPointAndCapability(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -66,8 +66,8 @@ func TestSelectBackend_Btrfs_ReturnsBtrfsBackend(t *testing.T) {
 	}
 }
 
-// rsync 只能复制文件,覆盖不了卷级状态:PointVolume + rsync 必须拒绝,
-// 不能把 RSYNC_TARGET 当成包/卷的回滚点。
+// rsync copies files only and cannot cover volume-level state: PointVolume + rsync must be rejected,
+// and RSYNC_TARGET must not be treated as a package/volume rollback point.
 func TestSelectBackend_RsyncNotUsableForVolume(t *testing.T) {
 	b, err := SelectBackend(PointVolume, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_RSYNC_TARGET)
 	if err == nil {
@@ -78,8 +78,8 @@ func TestSelectBackend_RsyncNotUsableForVolume(t *testing.T) {
 	}
 }
 
-// NONE 是"宿主没有自带快照机制",不是"这次变更没有还原手段":file 的
-// copy 后端是 agent 内建的,与宿主能力无关。
+// NONE means the host has no built-in snapshot mechanism, not that this change has no restore mechanism: the file
+// copy backend is built into the agent and independent of host capability.
 func TestSelectBackend_NoneYieldsCopyBackendForFile(t *testing.T) {
 	b, err := SelectBackend(PointFile, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE)
 	if err != nil {
@@ -90,7 +90,7 @@ func TestSelectBackend_NoneYieldsCopyBackendForFile(t *testing.T) {
 	}
 }
 
-// UNSPECIFIED 是能力枚举的零值(从未探测过)。file 仍走 copy。
+// UNSPECIFIED is the zero value of the capability enum (never probed). file still uses copy.
 func TestSelectBackend_UnspecifiedYieldsCopyBackendForFile(t *testing.T) {
 	b, err := SelectBackend(PointFile, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_UNSPECIFIED)
 	if err != nil {
@@ -101,7 +101,7 @@ func TestSelectBackend_UnspecifiedYieldsCopyBackendForFile(t *testing.T) {
 	}
 }
 
-// 未知枚举值不能猜:PointVolume 上不认识的能力必须拒绝,拿错后端会动错宿主。
+// Unknown enum values must not be guessed: an unknown capability for PointVolume must be rejected, since a wrong backend would touch the wrong host state.
 func TestSelectBackend_DeferredCapabilities_ReturnsError(t *testing.T) {
 	unknown := agentv1.SnapshotCapability(99)
 	b, err := SelectBackend(PointVolume, unknown)
@@ -113,9 +113,9 @@ func TestSelectBackend_DeferredCapabilities_ReturnsError(t *testing.T) {
 	}
 }
 
-// --- LVM-snap / snapper 后端(Task 8)----------------------------------------
+// --- LVM-snap / snapper backends ---------------------------------------------
 
-// 探测链顺序:System.Detector 报哪个能力,PointVolume 就选哪个后端。
+// Probe-chain order: whichever capability System.Detector reports is the backend PointVolume selects.
 func TestSelectBackend_PrefersSnapperWhenPresent(t *testing.T) {
 	cases := []struct {
 		name string
@@ -139,7 +139,7 @@ func TestSelectBackend_PrefersSnapperWhenPresent(t *testing.T) {
 	}
 }
 
-// 宿主有 LVM 卷组(能力探测为 LVM_SNAP)时,卷级回滚点选中 lvm-snap 后端。
+// When the host has an LVM volume group (capability LVM_SNAP), a volume-level rollback point selects the lvm-snap backend.
 func TestSelectBackend_LVMSnapWhenThinPoolPresent(t *testing.T) {
 	b, err := SelectBackend(PointVolume, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_LVM_SNAP)
 	if err != nil {
@@ -150,8 +150,8 @@ func TestSelectBackend_LVMSnapWhenThinPoolPresent(t *testing.T) {
 	}
 }
 
-// 未知枚举仍拒绝:NONE 对 file 有内建后端兜底,但"未来 proto 新增而本
-// agent 不认识的能力"不能猜 —— 猜错会拿错的后端去动宿主。
+// Unknown enums are still rejected: NONE has a built-in fallback for file, but a capability newly added to proto that this
+// agent does not recognize must not be guessed — a wrong guess would use the wrong backend on the host.
 func TestSelectBackend_RefusesUnknownCapability(t *testing.T) {
 	b, err := SelectBackend(PointVolume, agentv1.SnapshotCapability(99))
 	if err == nil {
@@ -162,8 +162,8 @@ func TestSelectBackend_RefusesUnknownCapability(t *testing.T) {
 	}
 }
 
-// snapper 后端:CreateSnapshot 走 `snapper -c <cfg> create --type pre ...`,
-// 把新快照号落到 sidecar;Restore 读号后 `snapper -c <cfg> undochange <n>..0`。
+// snapper backend: CreateSnapshot runs `snapper -c <cfg> create --type pre ...`,
+// storing the new snapshot number in the sidecar; Restore reads it and runs `snapper -c <cfg> undochange <n>..0`.
 func TestSnapperBackend_CreateThenRestore(t *testing.T) {
 	resetRunCommand(t)
 	resetRunCommandOutput(t)
@@ -209,9 +209,9 @@ func TestSnapperBackend_CreateThenRestore(t *testing.T) {
 	}
 }
 
-// lvm-snap 后端:CreateSnapshot 走 `lvcreate --snapshot`,Restore 走
-// `lvconvert --merge`(merge 是 best-effort,需 LV 不再被占用才生效 ——
-// 与"best-effort rollback, not bootc"的产品叙事一致)。
+// lvm-snap backend: CreateSnapshot runs `lvcreate --snapshot`, Restore runs
+// `lvconvert --merge` (merge is best-effort and takes effect only once the LV is no longer in use —
+// consistent with the "best-effort rollback, not bootc" product story).
 func TestLVMSnapBackend_CreateThenRestore(t *testing.T) {
 	resetRunCommand(t)
 
@@ -240,14 +240,12 @@ func TestLVMSnapBackend_CreateThenRestore(t *testing.T) {
 	}
 }
 
-// resetRunCommandOutput 还原 stdout 变体缝。
 func resetRunCommandOutput(t *testing.T) {
 	t.Helper()
 	orig := runCommandOutput
 	t.Cleanup(func() { runCommandOutput = orig })
 }
 
-// containsToken 报告 tokens 里是否有精确等于 want 的元素。
 func containsToken(tokens []string, want string) bool {
 	for _, tk := range tokens {
 		if tk == want {
@@ -257,9 +255,9 @@ func containsToken(tokens []string, want string) bool {
 	return false
 }
 
-// TestLVMSnapshotRequiresDevicePath 是 lvm-snap 的形状守卫:sourcePath 不是
-// /dev/ 设备路径时必须当场报错,且 lvcreate 一次都不执行 —— 把文件路径发给
-// lvcreate 会把错误推迟到半路才暴露。
+// TestLVMSnapshotRequiresDevicePath is the lvm-snap shape guard: when sourcePath is not a
+// /dev/ device path, it must fail immediately and never run lvcreate — passing a file path to
+// lvcreate would defer the error until halfway through.
 func TestLVMSnapshotRequiresDevicePath(t *testing.T) {
 	resetRunCommand(t)
 	called := 0
@@ -277,8 +275,8 @@ func TestLVMSnapshotRequiresDevicePath(t *testing.T) {
 	}
 }
 
-// 目录级 file intent 走内建 tree 后端,与宿主能力无关(与 PointFile 同一条
-// 理由:内建后端不依赖宿主有没有快照机制)。
+// A directory-level file intent uses the built-in tree backend regardless of host capability (same reason
+// as PointFile: the built-in backend does not depend on whether the host has a snapshot mechanism).
 func TestSelectBackend_PointTree(t *testing.T) {
 	b, err := SelectBackend(PointTree, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE)
 	if err != nil {
@@ -292,8 +290,8 @@ func TestSelectBackend_PointTree(t *testing.T) {
 	}
 }
 
-// SelectBackend 拿不到 dataDir;生产必须用 SelectBackendFor 把数据目录带进来,
-// 否则 GC 找不到快照集合(CreateSnapshotSet 会 fail-closed)。
+// SelectBackend cannot receive a dataDir; production must use SelectBackendFor to carry the data directory,
+// otherwise GC cannot find the snapshot set (CreateSnapshotSet fails closed).
 func TestSelectBackendFor_PointTreeCarriesDataDir(t *testing.T) {
 	b, err := SelectBackendFor(PointTree, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, "/var/lib/daedalus-agent")
 	if err != nil {
@@ -308,7 +306,7 @@ func TestSelectBackendFor_PointTreeCarriesDataDir(t *testing.T) {
 	}
 }
 
-// SelectBackendFor 对其他点的行为与 SelectBackend 一致。
+// SelectBackendFor matches SelectBackend for other points.
 func TestSelectBackendFor_NonTreeDelegates(t *testing.T) {
 	b, err := SelectBackendFor(PointFile, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, "/var/lib/x")
 	if err != nil {

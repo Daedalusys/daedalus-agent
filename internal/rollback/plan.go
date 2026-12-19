@@ -15,68 +15,68 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/exec"
 )
 
-// 计划生成失败的原因。分哨兵是为了让控制面把"这个句柄没救"与"命令不在
-// 白名单"分开展示 —— 前者要人重新装一遍,后者要人改允许集。
+// Reasons plan generation can fail. Separate sentinels let the control plane present "this handle is dead" and "command not in
+// the whitelist" separately — the former needs a reinstall, the latter needs an allowlist change.
 var (
-	// ErrPlanUnsupported 表示这个句柄无法生成可执行计划(fail-closed,不猜)。
+	// ErrPlanUnsupported means this handle cannot produce an executable plan (fail closed, no guessing).
 	ErrPlanUnsupported = errors.New("rollback: no executable plan for this handle")
-	// ErrCommandNotAllowed 表示计划里的命令不在允许集内。
+	// ErrCommandNotAllowed means a command in the plan is outside the allowlist.
 	ErrCommandNotAllowed = errors.New("rollback: command not allowed")
 )
 
-// StepKind 是回滚步骤的类型。
+// StepKind is the kind of a rollback step.
 type StepKind int
 
 const (
-	// StepUnspecified 是零值,不该出现在可执行计划里。
+	// StepUnspecified is the zero value and must not appear in an executable plan.
 	StepUnspecified StepKind = iota
-	// StepNativeUndo 包管理器原生撤销(整事务反向执行)。
+	// StepNativeUndo is a package manager's native undo (reverse the whole transaction).
 	StepNativeUndo
-	// StepPackageRemove 卸载包(保留配置文件)。
+	// StepPackageRemove removes a package (leaving config files).
 	StepPackageRemove
-	// StepFileDelete 删除包拥有的文件;永远需要人审。
+	// StepFileDelete deletes files owned by the package; always requires human review.
 	StepFileDelete
-	// StepManual 只给人看的说明步,不带命令。
+	// StepManual is a human-only explanatory step with no command.
 	StepManual
 )
 
-// Step 是一个回滚步骤。
+// Step is one rollback step.
 type Step struct {
 	Kind        StepKind
 	Command     string
 	Rationale   string
 	HumanReview bool
-	// Handle 是本步归属的回滚句柄。Run 按它加并发锁(同一次回滚同时只允许
-	// 一个执行者),所以它随步骤走而不是只在 Plan 上。
+	// Handle is the rollback handle this step belongs to. Run locks concurrency by it (only one executor
+	// per rollback at a time), so it travels with each step rather than only on Plan.
 	Handle string
-	// Paths 是本步命令会触及的路径(StepFileDelete 用)。
+	// Paths are the paths this step's command will touch (used by StepFileDelete).
 	Paths []string
-	// OwnedPaths 是计划生成时刻包管理器声明的文件清单,写在计划里供人审。
+	// OwnedPaths is the package manager's declared file listing at plan-generation time, written into the plan for human review.
 	//
-	// 执行期**不读它**:APPLY 请求里没有这个字段(它进不了 plan_hash),读它
-	// 等于让请求方自己声明"这些路径归我"。删除路径的归属按 Handle 重查,
-	// 见 VerifyOwnership。
+	// Execution does **not** read it: APPLY requests omit this field (it is not in plan_hash), so reading it
+	// would let the requester declare "these paths are mine". Deletion path ownership is re-queried by Handle;
+	// see VerifyOwnership.
 	OwnedPaths []string
 }
 
-// Plan 是一次回滚的不可变描述。
+// Plan is the immutable description of one rollback.
 type Plan struct {
 	Handle string
 	Steps  []Step
-	// AutoOK 表示控制面可以在无人值守时直接 APPLY(只有包管理器原生撤销
-	// 才给这个待遇)。
+	// AutoOK means the control plane may APPLY unattended (only package-manager native undo
+	// gets this treatment).
 	AutoOK bool
 }
 
-// Hash 是计划的稳定身份(token 绑定它,admin 改了命令就得重新 PLAN)。
+// Hash is the plan's stable identity (the token binds it; if an admin changes a command, it must PLAN again).
 //
-// 只覆盖**上了 wire 的字段**(句柄 + 每步的 kind/命令/说明/人审标记):
-// APPLY 请求里只有这些,agent 要靠它们从请求本身重算出同一个哈希。内部
-// 字段(OwnedPaths 等)不参与 —— 它们不是控制面能改的东西,而且不进
-// 请求就无法在 APPLY 时重算。
+// Covers only **fields that travel on the wire** (handle + each step's kind/command/rationale/human-review marker):
+// APPLY requests carry only those, and the agent must recompute the same hash from the request itself. Internal
+// fields (OwnedPaths, etc.) are excluded — the control plane cannot change them, and without traveling on the wire
+// they cannot be recomputed at APPLY time.
 //
-// 字段按长度前缀编码:命令/说明里出现分隔符也不会让两份不同计划撞出同一
-// 个哈希。
+// Fields are length-prefixed: separators inside a command or rationale cannot make two different plans collide to the same
+// hash.
 func (p Plan) Hash() string {
 	h := sha256.New()
 	writeHashField(h, "handle", p.Handle)
@@ -89,24 +89,24 @@ func (p Plan) Hash() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// writeHashField 按 "key:长度:值" 写一个字段,消除拼接歧义。
+// writeHashField writes one field as "key:length:value" to remove concatenation ambiguity.
 func writeHashField(w io.Writer, key, val string) {
 	fmt.Fprintf(w, "%s:%d:%s\n", key, len(val), val)
 }
 
-// CommandAllower 判定一条命令是否在允许集内。
+// CommandAllower decides whether a command is in the allowlist.
 type CommandAllower interface {
 	Allow(cmd string) bool
 }
 
-// BuildPlan 按句柄生成回滚计划。
+// BuildPlan builds a rollback plan from a handle.
 //
-// 三条硬边界:
-//   - 认不出的句柄 / 拿不到包管理器事实 → 报错(fail-closed,不猜);
-//   - 每条命令都要过 allower,白名单为空也报错;
-//   - 计划生成阶段**不执行任何命令**,只读查询(dnf/apt 的历史、版本)。
+// Three hard boundaries:
+//   - Unrecognized handle / missing package-manager facts -> error (fail closed, no guessing);
+//   - Every command must pass allower; a nil allowlist is also an error;
+//   - Plan generation **runs no commands**, only read-only queries (dnf/apt history, versions).
 //
-// ctx 目前不外传:包内的命令缝(runCommandOutput)是既有形状,不带 ctx。
+// ctx is not propagated yet: the package's command seam (runCommandOutput) is the existing shape and takes no ctx.
 func BuildPlan(ctx context.Context, handle string, allower CommandAllower) (Plan, error) {
 	kind, id, err := exec.ParseHandle(handle)
 	if err != nil {
@@ -123,10 +123,10 @@ func BuildPlan(ctx context.Context, handle string, allower CommandAllower) (Plan
 	return Plan{}, fmt.Errorf("%w: unknown handle kind %q", ErrPlanUnsupported, kind)
 }
 
-// buildDnfPlan:dnf 有原生事务撤销,单步、自动可执行。
+// buildDnfPlan: dnf has native transaction undo, one step, automatically executable.
 //
-// 已知取舍:这里不再复核该事务是否仍是"最新相关事务"。dnf 在 undo 时会自己
-// 报冲突,而冲突会被 APPLY 的退出码检查判成 FAILED —— 不会静默成功。
+// Known trade-off: it does not re-check whether the transaction is still the "latest relevant transaction". dnf reports
+// conflicts itself on undo, and APPLY's exit-code check turns them into FAILED — no silent success.
 func buildDnfPlan(handle, id string, allower CommandAllower) (Plan, error) {
 	if _, err := strconv.ParseInt(id, 10, 64); err != nil {
 		return Plan{}, fmt.Errorf("%w: dnf transaction id %q is not a number", ErrPlanUnsupported, id)
@@ -147,10 +147,10 @@ func buildDnfPlan(handle, id string, allower CommandAllower) (Plan, error) {
 	}, nil
 }
 
-// buildServicePlan:service 的"回滚"就是把单元恢复到 apply 之前的状态。
+// buildServicePlan: service "rollback" means restoring the unit to its pre-apply state.
 //
-// 两个方向都给:恢复前置状态对没动过的维度是幂等的(start 已 active 的单元
-// 是 no-op),因此不会误改我们没碰过的东西。
+// Both directions are included: restoring the prior state is idempotent for untouched dimensions (starting an already active unit
+// is a no-op), so it will not accidentally change things we never touched.
 func buildServicePlan(handle, id string, allower CommandAllower) (Plan, error) {
 	st, err := exec.DecodeServiceState(id)
 	if err != nil {
@@ -192,8 +192,8 @@ func buildServicePlan(handle, id string, allower CommandAllower) (Plan, error) {
 	}, nil
 }
 
-// allowCommand 让每条命令都过白名单。allower 为 nil 视为装配错误:没有
-// 白名单就执行命令,等于把"命令由控制面给定"这件事交给运气。
+// allowCommand sends every command through the whitelist. A nil allower is an assembly error: executing commands
+// without a whitelist would leave "the command is chosen by the control plane" to luck.
 func allowCommand(allower CommandAllower, cmd string) error {
 	if allower == nil {
 		return fmt.Errorf("%w: no command allowlist configured", ErrCommandNotAllowed)
@@ -204,9 +204,9 @@ func allowCommand(allower CommandAllower, cmd string) error {
 	return nil
 }
 
-// validatePackageName 挡住从宿主历史里读回来的怪名字:真正的防线是
-// argv 执行(没有 shell),这里再拦一次前导 '-' 与非法字符,免得把命令行
-// 选项当成包名传下去。
+// validatePackageName blocks strange names read back from host history: the real defense is
+// argv execution (no shell); this additionally rejects a leading '-' and invalid characters so
+// command-line options cannot be passed as package names.
 func validatePackageName(name string) error {
 	if !pkgquery.IsValidPackageName(name) || strings.HasPrefix(name, "-") {
 		return fmt.Errorf("%w: invalid package name %q", ErrPlanUnsupported, name)
@@ -214,7 +214,7 @@ func validatePackageName(name string) error {
 	return nil
 }
 
-// orUnknown 给空状态一个可读的占位,别在计划里留下 "恢复成 " 这种断句。
+// orUnknown supplies a readable placeholder for empty state so the plan does not contain a broken "restore to ".
 func orUnknown(s string) string {
 	if s == "" {
 		return "(未知)"
@@ -222,7 +222,7 @@ func orUnknown(s string) string {
 	return s
 }
 
-// firstNonEmptyLine 取第一行非空内容,避免把整段输出塞进错误串。
+// firstNonEmptyLine returns the first non-empty line so a whole output block does not go into an error string.
 func firstNonEmptyLine(s string) string {
 	for _, line := range strings.Split(s, "\n") {
 		if t := strings.TrimSpace(line); t != "" {

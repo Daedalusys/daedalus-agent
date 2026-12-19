@@ -8,20 +8,20 @@ import (
 	"strings"
 )
 
-// snapperConfig 是 snapper 的配置名(一个受管子卷)。默认 "root" —— 绝大多数
-// 宿主的主子卷就叫这个。做成包级变量,便于按宿主实际配置调整。
+// snapperConfig is snapper's config name (one managed subvolume). Default "root" — most
+// hosts name their main subvolume this. A package-level variable so it can be adjusted to the host's actual config.
 var snapperConfig = "root"
 
-// snapperBackend 用宿主已有的 snapper 建 / 回滚快照。
+// snapperBackend creates / restores snapshots with the host's existing snapper.
 //
-// 形状差异:snapper 按"配置"(受管子卷)组织快照,并用**编号**寻址,而
-// Backend 接口只给路径。本后端把 <snapshotPath> 当 sidecar 文件用:
-// CreateSnapshot 把 snapper 返回的快照号写进去,Restore 再读回该号执行
-// undochange —— 这样接口不变,编号也能跨步骤可靠传递(比"按路径反推编号"
-// 的猜测稳)。
+// Shape difference: snapper organizes snapshots by "config" (managed subvolume) and addresses them by **number**, while
+// the Backend interface only supplies paths. This backend uses <snapshotPath> as a sidecar file:
+// CreateSnapshot writes the snapshot number returned by snapper into it, and Restore reads that number to run
+// undochange — keeping the interface unchanged while passing the number reliably across steps (more robust than
+// guessing a number from a path).
 type snapperBackend struct{}
 
-// CreateSnapshot 建一个 snapper pre 快照,并把快照号落到 <snapshotPath>。
+// CreateSnapshot creates a snapper pre snapshot and writes the snapshot number to <snapshotPath>.
 func (s *snapperBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 	out, err := runCommandOutput("snapper", "-c", snapperConfig, "create", "--type", "pre",
 		"--description", "daedalus pre-apply: "+sourcePath)
@@ -30,12 +30,12 @@ func (s *snapperBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 	}
 	num := parseSnapperNumber(string(out))
 	if num == "" {
-		// 拿不到编号就绝不猜:sidecar 写进错误的号等于回滚时打错目标。
+		// Without a number, never guess: writing the wrong number into the sidecar would restore the wrong target.
 		return fmt.Errorf("rollback: snapper create returned no snapshot number (output %q)", strings.TrimSpace(string(out)))
 	}
 	if dir := filepath.Dir(snapshotPath); dir != "" {
-		// sidecar 的目标目录(tx 传的是 <dataDir>/snapshots/)未必存在,
-		// 先建出来,否则写 sidecar 会失败在半路。
+		// The sidecar's target directory (tx passes <dataDir>/snapshots/) may not exist;
+		// create it first, or writing the sidecar would fail halfway.
 		if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
 			return fmt.Errorf("rollback: mkdir snapper sidecar dir %q: %w", dir, mkErr)
 		}
@@ -46,8 +46,8 @@ func (s *snapperBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 	return nil
 }
 
-// Restore 读 sidecar 里的快照号,用 `undochange <num>..0` 把配置回滚到建
-// 快照时的状态。
+// Restore reads the snapshot number from the sidecar and rolls the config back to the state when the snapshot
+// was created using `undochange <num>..0`.
 func (s *snapperBackend) Restore(snapshotPath, targetPath string) error {
 	raw, err := os.ReadFile(snapshotPath)
 	if err != nil {
@@ -64,8 +64,8 @@ func (s *snapperBackend) Restore(snapshotPath, targetPath string) error {
 	return nil
 }
 
-// parseSnapperNumber 从 snapper create 的输出里取快照号。正常只打印一个
-// 十进制数;带噪声行时取最后一个纯数字行。
+// parseSnapperNumber extracts the snapshot number from snapper create output. Normally it prints one
+// decimal number; if noise lines appear, take the last pure-number line.
 func parseSnapperNumber(out string) string {
 	num := ""
 	for _, line := range strings.Split(out, "\n") {

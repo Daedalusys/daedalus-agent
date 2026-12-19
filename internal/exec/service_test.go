@@ -9,7 +9,7 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// fakeSystemd 模拟宿主 systemctl:show 回报观测态,变更动词翻转状态并记录 argv。
+// fakeSystemd simulates host systemctl: show reports observed state, change verbs flip state and record argv.
 type fakeSystemd struct {
 	exists    map[string]bool
 	active    map[string]string // ActiveState
@@ -33,9 +33,9 @@ func (h *fakeSystemd) run(_ context.Context, name string, args ...string) (strin
 			return h.showOut, h.showErr
 		}
 		if !h.exists[unit] {
-			// 真机语义:单元不存在时 systemctl show **仍返回 rc=0**,
-			// 只有 LoadState=not-found / ActiveState=inactive。
-			// 观测端必须靠 LoadState 判不存在,不能靠退出码。
+			// Real-machine semantics: for a missing unit `systemctl show` **still returns rc=0**,
+			// only LoadState=not-found / ActiveState=inactive.
+			// Observation must judge absence by LoadState, not exit code.
 			return "LoadState=not-found\nActiveState=inactive\nUnitFileState=\n", nil
 		}
 		return "LoadState=loaded\nActiveState=" + h.active[unit] + "\nUnitFileState=" + h.fileState[unit] + "\n", nil
@@ -85,7 +85,7 @@ func svcIntent(state, unit string) *agentv1.ApplyIntentRequest {
 	}
 }
 
-// 四值各自的 systemctl argv 必须正确(且只在需要变更时才发变更动词)。
+// Each of the four values must map to the right systemctl argv (and change verbs are sent only when a change is needed).
 func TestService_StartStopEnabledDisabled(t *testing.T) {
 	const unit = "nginx.service"
 	cases := []struct {
@@ -115,7 +115,7 @@ func TestService_StartStopEnabledDisabled(t *testing.T) {
 	}
 }
 
-// 四值之外的 desired_state 拒绝,且不可重试。
+// desired_state outside the four values is rejected, and is non-retryable.
 func TestService_UnknownStateIsPersistent(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit)
@@ -127,7 +127,7 @@ func TestService_UnknownStateIsPersistent(t *testing.T) {
 	}
 }
 
-// 单元不存在 → 不可重试。
+// Missing unit -> non-retryable.
 func TestService_MissingUnitIsPersistent(t *testing.T) {
 	const unit = "nope.service"
 	h := newFakeSystemd(unit)
@@ -140,7 +140,7 @@ func TestService_MissingUnitIsPersistent(t *testing.T) {
 	}
 }
 
-// dbus / systemd 不可达 → 可重试。
+// dbus / systemd unreachable -> retryable.
 func TestService_DbusUnavailableIsTransient(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit)
@@ -154,7 +154,7 @@ func TestService_DbusUnavailableIsTransient(t *testing.T) {
 	}
 }
 
-// 幂等:已在位则不发改变动词。
+// Idempotent: no change verb when already in desired state.
 func TestService_IsIdempotent(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit)
@@ -174,9 +174,9 @@ func TestService_IsIdempotent(t *testing.T) {
 	}
 }
 
-// 单元不存在时,**所有四值**都必须拒绝(真机上 systemctl show 对不存在的
-// 单元仍 rc=0,只有 LoadState=not-found 能揭露它 —— 靠退出码观测会把
-// "单元不存在"误读成"已停/已禁用"而回 SUCCESS)。
+// When the unit is missing, **all four values** must be rejected (on a real host systemctl show on a missing
+// unit still returns rc=0, and only LoadState=not-found reveals it — judging by exit code would misread
+// "unit missing" as "stopped/disabled" and return SUCCESS).
 func TestService_MissingUnitRejectedForEveryState(t *testing.T) {
 	const unit = "nope.service"
 	for _, state := range []string{"started", "stopped", "enabled", "disabled"} {
@@ -198,7 +198,7 @@ func TestService_MissingUnitRejectedForEveryState(t *testing.T) {
 	}
 }
 
-// 已取消的 ctx:必须在发变更命令前中止,且不改动宿主。
+// Cancelled ctx: must abort before sending a change command and must not modify the host.
 func TestService_CancelledContextAborts(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit)
@@ -218,7 +218,7 @@ func TestService_CancelledContextAborts(t *testing.T) {
 	}
 }
 
-// 幂等:变更动词跑完再连投同一 intent,不得再发一次变更命令。
+// Idempotent: re-delivering the same intent after a change verb must not send another change command.
 func TestService_IdempotentAfterMutation(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit)
