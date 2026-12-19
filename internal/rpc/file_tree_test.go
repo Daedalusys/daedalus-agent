@@ -14,9 +14,9 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/snapshot"
 )
 
-// 目录级 file intent 在 RPC 层要端到端接通:handler 解析 spec、注入路径、
-// 事务用集合后端快照、执行器逐条写。这里用真实的 tx + exec,只把后端换成
-// 指向临时目录的 tree 后端,确保接线本身(而不是替身)被验证。
+// Directory-level file intents must be wired end-to-end at the RPC layer: the handler parses the
+// spec and injects paths, the transaction snapshots with the path-set backend, and the executor
+// writes entry by entry. This uses real tx + exec and only swaps the backend to a tree backend pointing at a temp directory, ensuring the wiring itself (not a stand-in) is verified.
 func TestApplyIntent_TreeUsesPathSetBackend(t *testing.T) {
 	dataDir := t.TempDir()
 	target := t.TempDir()
@@ -62,7 +62,7 @@ func TestApplyIntent_TreeUsesPathSetBackend(t *testing.T) {
 	}
 }
 
-// 越界 entry 在进入事务之前就被拒:不建快照、不写任何文件。
+// Out-of-bounds entries are refused before entering the transaction: no snapshot is created and no file is written.
 func TestApplyIntent_TreeRejectsEscape(t *testing.T) {
 	dataDir := t.TempDir()
 	parent := t.TempDir()
@@ -101,7 +101,7 @@ func TestApplyIntent_TreeRejectsEscape(t *testing.T) {
 	}
 }
 
-// 旧 spec 的单文件路径逐字不变:copy 后端、<intent_id>.snap、内容覆盖。
+// Legacy single-file specs keep their path byte-for-byte: copy backend, <intent_id>.snap, content overwritten.
 func TestApplyIntent_LegacyFileUnchanged(t *testing.T) {
 	dataDir := t.TempDir()
 	target := filepath.Join(t.TempDir(), "app.conf")

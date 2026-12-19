@@ -1,50 +1,50 @@
-// Package tx 拥有 daedalus-agent 的本地事务状态机,给 ApplyIntent 提供
-// pre-snapshot → apply → post-snapshot / rollback 语义。
+// Package tx owns daedalus-agent's local transaction state machine, giving ApplyIntent
+// pre-snapshot → apply → post-snapshot / rollback semantics.
 //
-// 状态机(伪码):
+// State machine (pseudo-code):
 //
-//	point = rollback.PointFor(intent.Kind)
-//	if point == file:
-//	    pre-snapshot: backend.CreateSnapshot(intent.Target → <dataDir>/snapshots/<intent_id>.snap)
-//	apply:            applyFn(ctx, intent)              [internal/exec]
-//	if apply.ok:
-//	    success:      result = SUCCESS, audit_seq++, log
-//	else if point == file:
-//	    rollback:     backend.Restore(snap → intent.Target)
-//	    if rollback.ok:
-//	        result = PERSISTENT_FAILURE,若执行器把该失败判为不可重试
-//	                 (exec.ErrPersistent / ErrUnsupportedKind);
-//	                 否则 TRANSIENT_FAILURE(已回滚,重试安全)
-//	    else:
-//	        result = PERSISTENT_FAILURE(回滚机制本身也坏了,需人工介入)
-//	else:
-//	    no rollback:  result 仍按可重试性分;文案写明 no rollback point
+//		point = rollback.PointFor(intent.Kind)
+//		if point == file:
+//		    pre-snapshot: backend.CreateSnapshot(intent.Target → <dataDir>/snapshots/<intent_id>.snap)
+//		apply:            applyFn(ctx, intent)              [internal/exec]
+//		if apply.ok:
+//		    success:      result = SUCCESS, audit_seq++, log
+//		else if point == file:
+//		    rollback:     backend.Restore(snap → intent.Target)
+//		    if rollback.ok:
+//	           result = PERSISTENT_FAILURE, if the executor classifies the failure as non-retryable
+//		                 (exec.ErrPersistent / ErrUnsupportedKind);
+//	                    otherwise TRANSIENT_FAILURE (rolled back, retry is safe)
+//		    else:
+//	           result = PERSISTENT_FAILURE (the rollback mechanism itself is broken; needs manual intervention)
+//		else:
+//	       no rollback:  result still follows retryability; message clearly says no rollback point
 //
-// 三种失败模式(快照失败、apply 失败但回滚成功、apply 失败且回滚失败)刻意
-// 分开上报,控制面才能给出有用的失败分桶。一句笼统的 "ApplyIntent failed"
-// 会丢掉「回滚机制还好,可以重试」与「回滚机制坏了,宿主状态未定义」的区别。
+// The three failure modes (snapshot failure, apply failure with successful rollback, apply failure with failed
+// rollback) are deliberately reported separately so the control plane can give useful failure buckets. A generic "ApplyIntent
+// failed" would lose the difference between "rollback still works, safe to retry" and "rollback broken, host state undefined".
 //
-// 可重试与否来自执行器的错误哨兵(internal/exec):包不存在、kind 不认识
-// 不该自动重试;包管理器锁被占、网络抖动可以。执行器判不出来时按不可重试
-// 上报 —— 自动重试一个永远不会成功的操作,代价更大。
+// Retryability comes from executor error sentinels (internal/exec): a missing package or unknown kind should
+// not be retried automatically; package manager lock contention or network blips can. When the executor cannot
+// tell, report non-retryable — automatically retrying an operation that never succeeds costs more.
 //
-// 准入面:
+// Admission boundary:
 //
-//	handler 层的准入(高危且无回滚点 → 拒绝)在 internal/rpc/apply_intent.go,
-//	不在这里。tx 假定调用方已受理该 intent。纵深防御:即便未来有调用方漏了
-//	受理检查,这里对 nil backend 做 pre-snapshot 也会以一个清楚的 nil 解引用
-//	炸出来,而不是被 "best-effort" 悄悄吞掉。
+//	handler-level admission (high-risk with no rollback point → refuse) lives in internal/rpc/apply_intent.go,
+//	not here. tx assumes the caller already admitted the intent. Defence in depth: even if a future caller skips
+//	the admission check, pre-snapshot here on a nil backend blows up with a clear nil dereference rather than
+//	being swallowed silently by "best-effort".
 //
-// 审计 / audit_seq:
+// Audit / audit_seq:
 //
-//	审计序号取自进程内的 atomic.Uint64 计数器;事件落盘走 internal/audit
-//	(单一入口,由 sdkAudit.LogAudit 写哈希链)。
+//	The audit sequence comes from the in-process atomic.Uint64 counter; events persist through internal/audit
+//	(single entry, the hash chain written by sdkAudit.LogAudit).
 //
-// 回滚能力边界:
+// Rollback capability boundary:
 //
-//	只有 kind=file 有回滚点,快照源就是被改文件本体。package / service 改的
-//	是宿主状态(包库 / 单元文件),文件级副本对它们没有还原能力,因此不快照、
-//	不还原,也不说 "rolled back"。
+//	Only kind=file has a rollback point, and the snapshot source is the modified file itself. package / service
+//	change host state (package database / unit files); file-level copies cannot restore them, so they neither
+//	snapshot nor restore, and never say "rolled back".
 package tx
 
 import (
@@ -63,12 +63,12 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/rollback"
 )
 
-// ApplyFunc 是事务状态机在 pre-snapshot 与 post-snapshot 之间调用的 apply
-// 步骤。生产实现是 internal/exec 的 ApplyWithHandle:按 intent.Kind 分派到
-// 各执行器,并回传可持久引用的回滚句柄(没有句柄时为空串)。
+// ApplyFunc is the apply step the transaction state machine calls between pre-snapshot and
+// post-snapshot. The production implementation is internal/exec's ApplyWithHandle: it dispatches by
+// intent.Kind and returns a durably referenceable rollback handle (empty string when none).
 //
-// 实现**必须**尊重 ctx.Done():不观察 ctx 的长 apply 会卡住 gRPC 服务的
-// 优雅退出 —— 见 internal/daemon 的 30s ShutdownTimeout。
+// Implementations **must** honour ctx.Done(): a long apply that ignores ctx stalls graceful
+// shutdown of the gRPC service — see internal/daemon's 30s ShutdownTimeout.
 type ApplyFunc func(ctx context.Context, intent *agentv1.ApplyIntentRequest) (handle string, err error)
 
 // Tx is the per-intent transaction. Construct via New() with
@@ -103,36 +103,36 @@ type Local struct {
 	auditSeq *atomic.Uint64
 	audit    *audit.Local
 
-	// pathsFn 解析"这次 intent 要给哪些路径留副本"。nil 表示按默认处理:
-	// 单文件 intent 快照 target 本体。目录级 intent 必须注入 —— 否则没有
-	// 快照点可用,宁可不写也不能"写完再想办法还原"。
+	// pathsFn resolves "which paths does this intent copy". nil means the default:
+	// a single-file intent snapshots intent.Target itself. Directory-level intents must inject it —
+	// otherwise no snapshot point is available; better to write nothing than "write first, figure out restore later".
 	pathsFn func(*agentv1.ApplyIntentRequest) ([]string, error)
 }
 
-// Option 是 Local 的可选装配项。
+// Option is an optional assembly knob for Local.
 type Option func(*Local)
 
-// WithSnapshotPaths 注入快照路径的解析函数。
+// WithSnapshotPaths injects the snapshot-path resolver function.
 //
-// 为什么是函数而不是路径列表:路径由 spec 决定,spec 在 tx 之外解析。handler
-// 解析完把结果交给 tx,tx 不必知道 spec 的形状。
+// Why a function rather than a path list: paths are determined by the spec, and the spec is parsed outside tx.
+// The handler parses it and passes the result to tx; tx does not need to know the spec's shape.
 func WithSnapshotPaths(fn func(*agentv1.ApplyIntentRequest) ([]string, error)) Option {
 	return func(l *Local) {
 		l.pathsFn = fn
 	}
 }
 
-// postStateRecorder 能把写后状态记进快照清单,供还原前的冲突检测使用。
+// postStateRecorder can record post-apply state into the snapshot manifest for pre-restore conflict detection.
 //
-// 它是可选能力而不是 PathSetBackend 的一部分:不是每个集合后端都做得出
-// 冲突检测(没有 manifest 就没有 post 可写)。
+// It is an optional capability rather than part of PathSetBackend: not every path-set backend can do
+// conflict detection (no manifest means no post state to record).
 type postStateRecorder interface {
 	RecordPostState(snapshotDir string, paths []string) error
 }
 
-// New constructs a Local transaction. backend 在 intent 没有回滚点
-// (PointNone)时可以是 nil —— 那种 intent 根本不建快照;一旦有回滚点却拿到
-// nil 后端,Run 会 fail-closed 报错,而不是等到 CreateSnapshot 上空指针。
+// New constructs a Local transaction. backend may be nil when the intent has no rollback point
+// (PointNone) — such an intent creates no snapshot at all; once there is a rollback point with a nil
+// backend, Run fails closed with an error rather than waiting for a nil pointer in CreateSnapshot.
 //
 // auditSeq may be nil — in that case the tx uses a private
 // counter. Production wires a shared *atomic.Uint64 so audit
@@ -161,8 +161,8 @@ func New(backend rollback.Backend, apply ApplyFunc, dataDir string, auditSeq *at
 	return l
 }
 
-// resolveSnapshotPaths 取这次 intent 要留副本的路径。目录级 intent 没有
-// 注入解析函数时不猜默认值:整个 target 目录不是"一组点名子路径"。
+// resolveSnapshotPaths returns the paths this intent should copy. A directory-level intent without
+// an injected resolver does not guess a default: the whole target directory is not "a set of named subpaths".
 func (t *Local) resolveSnapshotPaths(intent *agentv1.ApplyIntentRequest) ([]string, error) {
 	if t.pathsFn == nil {
 		return nil, errors.New("no snapshot path resolver configured for a directory rollback point")
@@ -192,19 +192,19 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 		return nil, fmt.Errorf("tx: nil intent")
 	}
 
-	// 1. 按 kind + spec 形状取回滚点。表外 kind 一律没有回滚点 ——
-	// 「不认识」不等于「有还原手段」;同是 file,entries 形态是一组路径的
-	// 目录回滚点,旧形态仍是单文件。
+	// 1. Resolve the rollback point from kind + spec shape. Unknown kinds never have a rollback point —
+	// "unrecognized" does not mean "has restoration means"; for file, an entries-shaped spec is a set of
+	// paths (directory rollback point), while the old shape is still single-file.
 	point := rollback.PointForIntent(intent)
 
-	// 有回滚点就必须有后端:装配错了当场失败,别等到 CreateSnapshot 上空指针。
-	// 没有回滚点时 backend 允许为 nil(handler 不给 PointNone 选后端)。
+	// A rollback point requires a backend: fail immediately on assembly error rather than waiting for a nil
+	// pointer in CreateSnapshot. Without a rollback point, backend may be nil (handler does not select one for PointNone).
 	if point != rollback.PointNone && t.backend == nil {
 		return nil, fmt.Errorf("tx: rollback point %v needs a backend, got nil", point)
 	}
 
-	// 目录级回滚点必须由"能留一组路径"的后端承接。单路径后端拿到目录只会
-	// 在快照时失败,那没问题;但类型不对时连失败都表达不清楚,当场拒绝。
+	// Directory-level rollback points must be served by a backend that can store a set of paths. A single-path
+	// backend would only fail at snapshot time; a type mismatch cannot even express that failure clearly, so reject it here.
 	var pathSet rollback.PathSetBackend
 	if point == rollback.PointTree {
 		var ok bool
@@ -214,19 +214,19 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 		}
 	}
 
-	// 2. 快照路径按 intent_id 固定:同一 intent 重投时要能认出上一轮的
-	// 副本,而不是每次落一份新的。Base 挡住 intent_id 里的路径分隔符 ——
-	// 它来自控制面,不该有机会把写点带出 dataDir。
+	// 2. Snapshot paths are fixed by intent_id: when the same intent is redelivered it must recognize the previous
+	// round's copy rather than creating a new one each time. Base blocks path separators in intent_id — it comes
+	// from the control plane and must not be able to carry write points outside dataDir.
 	//
-	// 单文件快照是一个 .snap 文件;目录快照是一个目录(manifest.json +
-	// objects/),两者的生命周期与 GC 口径不同,不能共用路径。
+	// A single-file snapshot is one .snap file; a directory snapshot is a directory (manifest.json +
+	// objects/). Their lifetimes and GC rules differ, so they cannot share a path.
 	snapshotPath := filepath.Join(t.dataDir, "snapshots", filepath.Base(intent.IntentId)+".snap")
 	if point == rollback.PointTree {
 		snapshotPath = filepath.Join(t.dataDir, "snapshots", filepath.Base(intent.IntentId))
 	}
 
-	// 目录级 intent 必须先知道"点名了哪些路径"才谈得上快照。拿不到就
-	// fail-closed:宁可整条 intent 不写,也不能把整个目录当一个文件拍。
+	// A directory-level intent must know "which paths were named" before it can snapshot. If it cannot,
+	// fail closed: better not write the whole intent than snapshot the entire directory as one file.
 	var snapshotPaths []string
 	if point == rollback.PointTree {
 		paths, perr := t.resolveSnapshotPaths(intent)
@@ -234,8 +234,8 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 			rbSeq := t.auditSeq.Add(1)
 			log.Printf("agent: tx cannot resolve snapshot paths: intent_id=%q err=%v audit_seq=%d",
 				intent.IntentId, perr, rbSeq)
-			// 这也是一个终局:链上不留痕,事后就分不清"没收到这个 intent"
-			// 与"收到但连快照路径都解析不出来"。
+			// This is also a terminal outcome: without a trace on the chain, later it is impossible to distinguish
+			// "never received this intent" from "received but could not even parse snapshot paths".
 			if t.audit != nil {
 				if _, aerr := t.audit.Log(audit.Event{
 					Identity: intent.IntentId,
@@ -260,9 +260,9 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 
 	seq := t.auditSeq.Add(1)
 
-	// 3. Pre-snapshot。只有存在回滚点的 kind 才拍:package / service 改的
-	// 是宿主状态,文件级副本对它们没有还原能力,拍了只会给"rolled back"
-	// 这句谎话提供口径。
+	// 3. Pre-snapshot. Only kinds with a rollback point snapshot: package / service change host state,
+	// and file-level copies cannot restore them; snapshotting would only provide cover for the lie
+	// "rolled back".
 	var sourcePath string
 	if point == rollback.PointFile || point == rollback.PointTree {
 		var snapErr error
@@ -272,13 +272,13 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 		} else {
 			snapErr = pathSet.CreateSnapshotSet(snapshotPaths, snapshotPath)
 		}
-		// 失败意味着宿主还没被改动 —— 报 TRANSIENT 让控制面重试(典型是
-		// 快照卷 ENOSPC)。
+		// Failure means the host has not been modified yet — report TRANSIENT so the control plane retries
+		// (typically snapshot volume ENOSPC).
 		if snapErr != nil {
 			log.Printf("agent: tx pre-snapshot failed: intent_id=%q target=%q err=%v audit_seq=%d",
 				intent.IntentId, intent.Target, snapErr, seq)
-			// 快照失败也要留痕:虽然没改宿主,但"事务被尝试过、快照坏了"
-			// 本身要有可追溯的记录。
+			// Snapshot failure must also leave a trace: although nothing modified the host, "the transaction was
+			// attempted and the snapshot broke" itself needs a traceable record.
 			if t.audit != nil {
 				if _, aerr := t.audit.Log(audit.Event{
 					Identity: intent.IntentId,
@@ -300,20 +300,20 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 		}
 	}
 
-	// 4. Apply。真实执行器(internal/exec)在这里改机器。失败时先看错误
-	// 是可重试还是不可重试,再决定要不要还原、以及上报什么结果码 ——
-	// 控制面据此决定要不要自动重试(TRANSIENT 最多 3 次;PERSISTENT 不重试)。
+	// 4. Apply. The real executor (internal/exec) changes the machine here. On failure, first inspect whether
+	// the error is retryable or not, then decide whether to restore and which result code to report —
+	// the control plane uses that to decide automatic retries (TRANSIENT up to 3 times; PERSISTENT no retry).
 	//
-	// 句柄只在成功时才有:失败路径上包管理器历史里可能有同名的旧事务,
-	// 抓一个旧 id 交给控制面,回滚时就会去撤一件与本次无关的变更。
+	// A handle exists only on success: on failure paths the package manager history may contain an old
+	// transaction with the same name; grabbing an old id would roll back a change unrelated to this one.
 	handle, err := t.apply(ctx, intent)
 	if err != nil {
 		cancelled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		persistent := errors.Is(err, exec.ErrPersistent) || errors.Is(err, exec.ErrUnsupportedKind)
 
-		// 4a. 没有回滚点(PointNone,以及本期无 producer 的 PointVolume)。
-		// 不快照也就不还原,文案必须如实说明 —— 这句 "no rollback point"
-		// 是控制面区分"已还原可重试"与"宿主状态未知"的唯一依据。
+		// 4a. No rollback point (PointNone, and PointVolume which has no producer this release).
+		// No snapshot means no restore, and the message must say so honestly — this "no rollback point"
+		// is the control plane's only basis for distinguishing "restored and retryable" from "host state unknown".
 		if point != rollback.PointFile && point != rollback.PointTree {
 			rbSeq := t.auditSeq.Add(1)
 			log.Printf("agent: tx apply failed, no rollback point: intent_id=%q kind=%q apply_err=%v audit_seq=%d",
@@ -348,8 +348,8 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 			}, nil
 		}
 
-		// 4b. 有回滚点:先把副本拷回去。目录级 intent 还原的是一组路径,
-		// 单文件 intent 还原的是那一个文件。
+		// 4b. Rollback point present: copy the snapshot back first. Directory-level intents restore a set of
+		// paths; single-file intents restore that one file.
 		var rbErr error
 		restoredDesc := sourcePath
 		if point == rollback.PointTree {
@@ -359,8 +359,8 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 			rbErr = t.backend.Restore(snapshotPath, sourcePath)
 		}
 		if rbErr != nil {
-			// 还原也失败。这是 PERSISTENT_FAILURE 的场合 —— 宿主可能
-			// 处于未定义状态,必须大喊出来。
+			// Restore also failed. This is the PERSISTENT_FAILURE case — the host may be in an undefined
+			// state and the agent must shout about it.
 			rbSeq := t.auditSeq.Add(1)
 			log.Printf("agent: tx apply failed AND rollback failed: intent_id=%q apply_err=%v rollback_err=%v audit_seq=%d",
 				intent.IntentId, err, rbErr, rbSeq)
@@ -383,9 +383,9 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 				AuditSeq:     rbSeq,
 			}, nil
 		}
-		// 还原成功。结果码仍取决于这次失败值不值得重试:不可重试的失败
-		// 即便还原成功也必须报 PERSISTENT,否则控制面会重试一个永远不会
-		// 成功的操作。
+		// Restore succeeded. The result code still depends on whether the failure is worth retrying: even
+		// after a successful restore, a non-retryable failure must report PERSISTENT, otherwise the control
+		// plane would retry an operation that can never succeed.
 		rbSeq := t.auditSeq.Add(1)
 		log.Printf("agent: tx apply failed, rolled back: intent_id=%q path=%q apply_err=%v audit_seq=%d",
 			intent.IntentId, restoredDesc, err, rbSeq)
@@ -393,8 +393,8 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 			tool := "apply_intent.failure"
 			outcome := fmt.Sprintf("apply_failed: %v (rolled back)", err)
 			if cancelled {
-				// 控制面超时取消必须留下可区分的记录,不能与普通
-				// 失败混为一谈。
+				// Cancellation by control-plane timeout must leave a distinguishable record, not be
+				// conflated with an ordinary failure.
 				tool = "apply_intent.cancelled"
 				outcome = fmt.Sprintf("cancelled: %v (rolled back)", err)
 			}
@@ -426,9 +426,9 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 	// the same intent yields the same tx_id — useful for
 	// the audit chain in T7).
 	//
-	// 目录级 intent 顺手记下写后状态:还原前的冲突检测靠它判断"这条路径
-	// 在 apply 之后有没有被别人动过"。记不上只记日志 —— 这次 apply 已经
-	// 发生,不能因为记状态失败就把它报成失败。
+	// Directory-level intents also record post-apply state: conflict detection before restore uses it to tell
+	// whether a path was touched by someone else after apply. If recording fails only log it — the apply has
+	// already happened and must not be reported as failed because state recording failed.
 	if point == rollback.PointTree {
 		if recorder, ok := t.backend.(postStateRecorder); ok {
 			if perr := recorder.RecordPostState(snapshotPath, snapshotPaths); perr != nil {
@@ -450,8 +450,8 @@ func (t *Local) Run(ctx context.Context, intent *agentv1.ApplyIntentRequest) (*a
 		}); aerr != nil {
 			log.Printf("agent: audit log (success) failed: %v", aerr)
 		}
-		// 变更落地了却没留下可还原锚点:链上必须单独留一笔。否则事后
-		// 分不清「这个 kind 本来就没有句柄」与「句柄没抓到」。
+		// Changes landed but left no restorable anchor: the chain must record this separately. Otherwise later
+		// it is impossible to distinguish "this kind never had a handle" from "the handle was not captured".
 		if exec.HandleCapable(intent.Kind) && handle == "" {
 			if _, aerr := t.audit.Log(audit.Event{
 				Identity: intent.IntentId,

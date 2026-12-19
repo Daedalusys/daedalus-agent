@@ -21,15 +21,13 @@ import (
 // kind is registered so an executor error returning non-SUCCESS and an audit
 // entry is exercised end to end rather than through a spy.
 
-// --- apply 结果进本地哈希链(Task 5) ----------------------------------------
-
-// txTestKind 是 tx 测试自用的 intent kind。注册一个可配置错误的执行器后,
-// 这些测试经**真实的 exec.Apply 分派**驱动 tx,而不是绕过分派层用 spy ——
-// 这样"执行器返回 error ⇒ 非 SUCCESS 且进审计链"这条链路是被端到端覆盖的。
+// txTestKind is the intent kind used by tx tests themselves. After registering an executor whose error is configurable,
+// these tests drive tx through the **real exec.Apply dispatch** rather than a spy bypassing the dispatch layer —
+// so the chain "executor returns error ⇒ non-SUCCESS and audit entry" is covered end to end.
 const txTestKind = "tx.test.kind"
 
-// txTestApplyErr 控制 txTestExecutor 的返回值。测试内设置,t.Cleanup 还原;
-// 本包测试不并行,故包级变量够用。
+// txTestApplyErr controls the return value of txTestExecutor. Tests set it and t.Cleanup restores it;
+// package tests do not run in parallel, so a package-level variable suffices.
 var txTestApplyErr error
 
 type txTestExecutor struct{}
@@ -40,8 +38,8 @@ func (txTestExecutor) Apply(_ context.Context, _ *agentv1.ApplyIntentRequest) er
 
 var txTestRegOnce sync.Once
 
-// execApplyForTest 返回真实的 exec.ApplyWithHandle 分派函数(首次调用时注册
-// 测试执行器)。
+// execApplyForTest returns the real exec.ApplyWithHandle dispatch function (registering the
+// test executor on first call).
 func execApplyForTest() ApplyFunc {
 	txTestRegOnce.Do(func() { exec.Register(txTestKind, txTestExecutor{}) })
 	return exec.ApplyWithHandle
@@ -58,7 +56,7 @@ func setApplyErr(t *testing.T, err error) {
 	t.Cleanup(func() { txTestApplyErr = prev })
 }
 
-// apply 成功后链上恰好多一条成功条目。
+// A successful apply adds exactly one success entry to the chain.
 func TestLocal_ApplyWritesAuditEntry(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -91,7 +89,7 @@ func TestLocal_ApplyWritesAuditEntry(t *testing.T) {
 	}
 }
 
-// 执行器报错时链上落一条 failure 条目(而不是静默丢弃)。
+// When the executor errors, the chain records one failure entry (rather than silently dropping it).
 func TestLocal_ApplyFailureWritesFailureEntry(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -122,7 +120,7 @@ func TestLocal_ApplyFailureWritesFailureEntry(t *testing.T) {
 	if !strings.Contains(events[0].Outcome, "executor exploded") {
 		t.Errorf("outcome = %q must carry the executor error", events[0].Outcome)
 	}
-	// 没有回滚点就别在审计里写 "rolled back":那是留给真的拷回过的路径的。
+	// Without a rollback point, do not write "rolled back" in audit: that word is for paths that actually restored.
 	if !strings.Contains(events[0].Outcome, "no rollback point") {
 		t.Errorf("outcome = %q must say there was no rollback point", events[0].Outcome)
 	}
@@ -131,7 +129,7 @@ func TestLocal_ApplyFailureWritesFailureEntry(t *testing.T) {
 	}
 }
 
-// apply 之后链仍然是完整可验的哈希链(SDK 是权威校验器)。
+// After apply the chain is still a complete verifiable hash chain (the SDK is the authoritative verifier).
 func TestLocal_ChainStaysIntactAfterApply(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -154,9 +152,9 @@ func TestLocal_ChainStaysIntactAfterApply(t *testing.T) {
 	}
 }
 
-// 不可重试的执行器失败必须映射成 PERSISTENT_FAILURE,否则控制面会自动重试
-// 一个永远不会成功的操作(Review Focus #2)。txTestKind 没有回滚点,所以
-// 这里同时断言"不假装还原"。
+// Non-retryable executor failures must map to PERSISTENT_FAILURE, otherwise the control plane would automatically
+// retry an operation that can never succeed (Review Focus #2). txTestKind has no rollback point, so this
+// also asserts "do not pretend to restore".
 func TestLocal_PersistentApplyErrorYieldsPersistentFailure(t *testing.T) {
 	backend := &txMockBackend{}
 	setApplyErr(t, fmt.Errorf("%w: package nope does not exist", exec.ErrPersistent))
@@ -174,8 +172,8 @@ func TestLocal_PersistentApplyErrorYieldsPersistentFailure(t *testing.T) {
 	}
 }
 
-// 有回滚点时,不可重试的失败仍然先还原再报 PERSISTENT —— 结果码与
-// "已还原"是两件事,不能因为不重试就跳过还原。
+// With a rollback point, a non-retryable failure still restores first and then reports PERSISTENT — the result
+// code and "restored" are two different things; do not skip restoration just because there is no retry.
 func TestLocal_FileKindPersistentErrorStillRollsBack(t *testing.T) {
 	backend := &txMockBackend{}
 	apply := &txSpyApply{err: fmt.Errorf("%w: package nope does not exist", exec.ErrPersistent)}
@@ -196,7 +194,7 @@ func TestLocal_FileKindPersistentErrorStillRollsBack(t *testing.T) {
 	}
 }
 
-// 可重试的执行器失败仍是 TRANSIENT_FAILURE(回滚成功、重试安全)。
+// Retryable executor failures stay TRANSIENT_FAILURE (rollback succeeded, retry is safe).
 func TestLocal_TransientApplyErrorYieldsTransientFailure(t *testing.T) {
 	backend := &txMockBackend{}
 	setApplyErr(t, fmt.Errorf("%w: dpkg lock held", exec.ErrTransient))
@@ -211,7 +209,7 @@ func TestLocal_TransientApplyErrorYieldsTransientFailure(t *testing.T) {
 	}
 }
 
-// ctx 取消不得被静默丢弃:链上要留一条明确记录(Review Focus #4)。
+// ctx cancellation must not be silently dropped: the chain must leave an explicit record (Review Focus #4).
 func TestLocal_CancelledApplyWritesCancelledEntry(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -244,8 +242,8 @@ func TestLocal_CancelledApplyWritesCancelledEntry(t *testing.T) {
 	}
 }
 
-// 没有回滚点的 kind 不该在 dataDir 下留下任何东西:不快照,也就没有快照
-// 目录要建。
+// Kinds with no rollback point must leave nothing under dataDir: no snapshot, hence no snapshot
+// directory to create.
 func TestLocal_Run_NonFileKindLeavesNoArtifacts(t *testing.T) {
 	dir := t.TempDir()
 	tx := New(&txMockBackend{}, (&txSpyApply{}).Fn, dir, nil, nil)
@@ -266,7 +264,7 @@ func TestLocal_Run_NonFileKindLeavesNoArtifacts(t *testing.T) {
 	}
 }
 
-// 有回滚点却没有后端:装配错误必须当场失败,不能拖到 CreateSnapshot 上空指针。
+// Rollback point present but backend is nil: an assembly error must fail immediately, not defer to a nil pointer in CreateSnapshot.
 func TestLocal_NilBackendWithRollbackPointFailsClosed(t *testing.T) {
 	apply := &txSpyApply{}
 	tx := New(nil, apply.Fn, t.TempDir(), nil, nil)
@@ -282,7 +280,7 @@ func TestLocal_NilBackendWithRollbackPointFailsClosed(t *testing.T) {
 	}
 }
 
-// 没有回滚点的 kind:backend 为 nil 是正常的,不得报错(低危照常执行)。
+// Kind with no rollback point: nil backend is normal and must not error (low-risk runs as usual).
 func TestLocal_NilBackendWithoutRollbackPointRuns(t *testing.T) {
 	apply := &txSpyApply{}
 	tx := New(nil, apply.Fn, t.TempDir(), nil, nil)

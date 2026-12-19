@@ -2,10 +2,10 @@
 //
 // Wire-protocol role (per spec §4.4 + plan §T5):
 //
-//   - agent 上线 / 续 cert / 续 policy 时调用
-//   - 响应携带 snapshot_capability 字段(控制面决策基础)
-//   - 响应携带 cert_valid_until_unix / fingerprint(控制面续签判断)
-//   - 响应携带 heartbeat_interval_seconds(控制面节流)
+//   - called by the agent on startup / cert renewal / policy renewal
+//   - response carries snapshot_capability (basis for control-plane decisions)
+//   - response carries cert_valid_until_unix / fingerprint (control-plane renewal decision)
+//   - response carries heartbeat_interval_seconds (control-plane throttling)
 //
 // Behaviour:
 //

@@ -21,7 +21,7 @@ func TestLoadPolicy_EmptyPathMeansNoRemoteSurface(t *testing.T) {
 }
 
 func TestLoadPolicy_MissingRemoteToolsSectionMeansEmpty(t *testing.T) {
-	// testdata/policy-no-remote.toml 只有 schema/mode 两行
+	// testdata/policy-no-remote.toml has only the schema/mode lines
 	p, err := LoadPolicy("testdata/policy-no-remote.toml")
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
@@ -32,7 +32,7 @@ func TestLoadPolicy_MissingRemoteToolsSectionMeansEmpty(t *testing.T) {
 }
 
 func TestLoadPolicy_MalformedSectionFailsClosed(t *testing.T) {
-	// testdata/policy-bad-remote.toml 的 [remote_tools] 值不是字符串数组
+	// testdata/policy-bad-remote.toml has a [remote_tools] value that is not a string array
 	if _, err := LoadPolicy("testdata/policy-bad-remote.toml"); err == nil {
 		t.Error("[remote_tools] 形状非法必须报错")
 	}
@@ -45,7 +45,7 @@ func TestLoadPolicy_UnreadableFileIsError(t *testing.T) {
 }
 
 func TestLoadPolicy_ErrorIncludesPolicyPath(t *testing.T) {
-	// 值班人靠报错定位是哪个文件;路径必须在错误文本里。
+	// Operators locate the failing file from the error; the path must appear in the error text.
 	cases := []string{
 		"testdata/policy-bad-remote.toml",
 		"testdata/does-not-exist.toml",
@@ -62,7 +62,7 @@ func TestLoadPolicy_ErrorIncludesPolicyPath(t *testing.T) {
 }
 
 func TestLoadPolicy_UnknownTopLevelKeysAreIgnored(t *testing.T) {
-	// 策略文件由控制面下发,顶层键会演进;多一个键不能把远程面整段打掉。
+	// The policy file is delivered by the control plane and its top-level keys evolve; an extra key must not wipe out the whole remote surface.
 	p, err := LoadPolicy("testdata/policy-unknown-keys.toml")
 	if err != nil {
 		t.Fatalf("顶层未知键不应报错: %v", err)
@@ -104,7 +104,7 @@ func TestCaller_CallTool_DeniedWhenNotAllowlisted(t *testing.T) {
 }
 
 func TestCaller_CallTool_RejectsWriteToolEvenIfAllowlisted(t *testing.T) {
-	// 白名单里就有 write_file,但假插件把它标成 ReadOnly=false
+	// write_file is in the allowlist, but the fake plugin marks it ReadOnly=false
 	c := newFakeCaller(t, policyWith("daedalus.fs", "write_file"))
 	_, err := c.CallTool(context.Background(), "daedalus.fs", "write_file", `{}`)
 	if !errors.Is(err, ErrDenied) {
@@ -177,7 +177,7 @@ func TestCaller_ListTools_OnlyReturnsReadOnly(t *testing.T) {
 }
 
 func TestCaller_ListTools_SkipsReadOnlyToolsOutsideWhitelist(t *testing.T) {
-	// 插件自报只读但不在白名单内,同样不可远程调用,列出来只会误导网关。
+	// The plugin self-reports read-only, but the tool is outside the allowlist, so it is still not callable remotely; listing it would only mislead the gateway.
 	c := newFakeCaller(t, policyWith("daedalus.shell", "shell_exec"))
 	result, err := c.ListTools(context.Background())
 	if err != nil {
@@ -283,7 +283,7 @@ func TestCaller_CallTool_DenyReasonsAreDistinct(t *testing.T) {
 }
 
 func TestCaller_CallTool_DeniedWhenAnnotationsMissing(t *testing.T) {
-	// 插件不自报 Annotations 时 ReadOnlyHint 缺省 false,必须按写工具拒绝。
+	// When a plugin omits Annotations, ReadOnlyHint defaults to false and the tool must be refused as a write tool.
 	c := newFakeCaller(t, policyWith("daedalus.shell", "no_annotations"))
 	_, err := c.CallTool(context.Background(), "daedalus.shell", "no_annotations", `{}`)
 	if !errors.Is(err, ErrDenied) {
@@ -295,7 +295,7 @@ func TestCaller_CallTool_DeniedWhenAnnotationsMissing(t *testing.T) {
 }
 
 func TestCaller_PolicyReloadRevokesTool(t *testing.T) {
-	// Register 每次重读策略文件算 digest;执行侧也必须重读,否则撤销要等重启。
+	// Register refreshes the digest by re-reading the policy file each time; execution must re-read too, otherwise revocation would have to wait for a restart.
 	path := filepath.Join(t.TempDir(), "policy.toml")
 	writePolicy := func(body string) {
 		t.Helper()
@@ -314,7 +314,7 @@ func TestCaller_PolicyReloadRevokesTool(t *testing.T) {
 		t.Fatalf("撤销前应放行: %v", err)
 	}
 
-	// 运维从白名单删掉工具,不重启 agent。
+	// Ops removes the tool from the allowlist without restarting the agent.
 	writePolicy("schema = \"daedalus.policy/v0\"\n")
 	result, err = c.ListTools(context.Background())
 	if err != nil || len(result.Tools) != 0 {
@@ -416,7 +416,7 @@ func TestSpawnDialer_ChildEnvIsIsolated(t *testing.T) {
 		"runtime": {"name": "native"}
 	}`)
 	t.Setenv(pluginDirEnv, root)
-	// agent 环境里的 ALLOW_COMMANDS(REPLACE 语义)绝不能漏进插件。
+	// ALLOW_COMMANDS (REPLACE semantics) from the agent environment must never leak into the plugin.
 	t.Setenv("ALLOW_COMMANDS", "rm")
 	t.Setenv("DAEDALUS_POLICY_PATH", "/tmp/agent-policy.toml")
 

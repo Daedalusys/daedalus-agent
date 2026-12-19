@@ -9,13 +9,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// newFakeCaller 用进程内 MCP server 拼一个不 spawn 任何进程的 Caller。
+// newFakeCaller builds a Caller backed by an in-process MCP server without spawning any process.
 func newFakeCaller(t *testing.T, pol Policy) *Caller {
 	t.Helper()
 	return &Caller{Policy: pol, Dialer: &fakeDialer{t: t}}
 }
 
-// policyWith 构造单插件白名单。
+// policyWith constructs a single-plugin allowlist.
 func policyWith(pluginID string, tools ...string) Policy {
 	set := make(map[string]struct{}, len(tools))
 	for _, name := range tools {
@@ -24,8 +24,8 @@ func policyWith(pluginID string, tools ...string) Policy {
 	return Policy{RemoteTools: map[string]map[string]struct{}{pluginID: set}}
 }
 
-// fakeDialer 每次 Dial 起一个新的进程内 MCP server。
-// 真实 transport 是一次性的,所以每次都要新建一对内存 transport。
+// fakeDialer starts a fresh in-process MCP server on every Dial.
+// A real transport is single-use, so each Dial needs a new pair of in-memory transports.
 type fakeDialer struct {
 	t *testing.T
 }
@@ -41,7 +41,7 @@ func (d *fakeDialer) Dial(ctx context.Context, _ string) (Session, error) {
 	return cs, nil
 }
 
-// dialInMemory 起一个假插件并连上它,返回客户端会话。
+// dialInMemory starts a fake plugin, connects to it, and returns the client session.
 func dialInMemory(ctx context.Context) (Session, error) {
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	server := newFakeServer()
@@ -56,8 +56,8 @@ func dialInMemory(ctx context.Context) (Session, error) {
 	return &mcpSession{cs: cs}, nil
 }
 
-// newFakeServer 注册三个工具:shell_exec / read_file 自报只读,
-// write_file 自报可写;shell_exec 在入参含 boom=true 时返回业务错误。
+// newFakeServer registers three tools: shell_exec / read_file self-report read-only and
+// write_file self-reports writable; shell_exec returns a business error when the input has boom=true.
 func newFakeServer() *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "fake-plugin", Version: "0.0.0"}, nil)
 	schema := map[string]any{"type": "object"}
@@ -101,7 +101,7 @@ func newFakeServer() *mcp.Server {
 			Content: []mcp.Content{&mcp.TextContent{Text: "written"}},
 		}, nil
 	})
-	// 故意不写 Annotations:ReadOnlyHint 缺省 false,必须被拒。
+	// Deliberately no Annotations: ReadOnlyHint defaults to false and must be refused.
 	srv.AddTool(&mcp.Tool{
 		Name:        "no_annotations",
 		Description: "不自报只读的工具",
@@ -114,7 +114,7 @@ func newFakeServer() *mcp.Server {
 	return srv
 }
 
-// selectiveDialer 让指定 plugin 的 Dial 失败,其它 plugin 连进程内假插件。
+// selectiveDialer makes Dial fail for the named plugin while other plugins connect to the in-process fake plugin.
 type selectiveDialer struct {
 	broken string
 }
@@ -126,7 +126,7 @@ func (d *selectiveDialer) Dial(ctx context.Context, pluginID string) (Session, e
 	return dialInMemory(ctx)
 }
 
-// alwaysFailDialer 模拟所有白名单插件都起不来。
+// alwaysFailDialer simulates every allowlisted plugin failing to start.
 type alwaysFailDialer struct{}
 
 func (alwaysFailDialer) Dial(context.Context, string) (Session, error) {

@@ -14,14 +14,14 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/tx"
 )
 
-// noopBackend 让 ApplyIntent 能越过 RF3 的 backend 选择,而不碰真实宿主。
+// noopBackend lets ApplyIntent get past RF3 backend selection without touching the real host.
 type noopBackend struct{}
 
 func (noopBackend) CreateSnapshot(string, string) error { return nil }
 func (noopBackend) Restore(string, string) error        { return nil }
 
-// heartbeatTestService 造一个已注册的最小 agentService(Heartbeat 只读
-// node_id 与 pending 集合,不需要 cert / snapshot 真值)。
+// heartbeatTestService builds a minimally registered agentService (Heartbeat only reads
+// node_id and the pending set; no cert / snapshot truth needed).
 func heartbeatTestService(t *testing.T) *agentService {
 	t.Helper()
 	svc := newAgentService(&config.Config{DataDir: t.TempDir()}, nil, snapshot.NewDetector(), nil, nil, nil, nil, nil)
@@ -38,7 +38,7 @@ func heartbeatFrom(t *testing.T, svc *agentService) *agentv1.HeartbeatResponse {
 	return resp
 }
 
-// 有两个未完成的 intent 时,pending_intents 必须回报 2(不再是硬编码 0)。
+// With two unfinished intents, pending_intents must report 2 (no longer hardcoded 0).
 func TestHeartbeat_PendingReflectsQueued(t *testing.T) {
 	svc := heartbeatTestService(t)
 	svc.beginIntent("intent-a")
@@ -53,7 +53,7 @@ func TestHeartbeat_PendingReflectsQueued(t *testing.T) {
 	}
 }
 
-// 空闲时是 0。
+// Idle reports 0.
 func TestHeartbeat_PendingZeroWhenIdle(t *testing.T) {
 	svc := heartbeatTestService(t)
 	if resp := heartbeatFrom(t, svc); resp.PendingIntents != 0 {
@@ -61,7 +61,7 @@ func TestHeartbeat_PendingZeroWhenIdle(t *testing.T) {
 	}
 }
 
-// intent 完成后计数必须回落(否则计数只增不减,等于没有意义)。
+// After an intent finishes the count must drop (a counter that only grows is meaningless).
 func TestHeartbeat_PendingDropsWhenIntentFinishes(t *testing.T) {
 	svc := heartbeatTestService(t)
 	svc.beginIntent("intent-a")
@@ -72,7 +72,7 @@ func TestHeartbeat_PendingDropsWhenIntentFinishes(t *testing.T) {
 	}
 }
 
-// recordingTx 记录 Run 被调用时 service 视角的 pending 数,并回报 SUCCESS。
+// recordingTx records the pending count as seen by the service when Run is called, and reports SUCCESS.
 type recordingTx struct {
 	svc     *agentService
 	seen    int
@@ -88,8 +88,8 @@ func (r *recordingTx) Run(_ context.Context, _ *agentv1.ApplyIntentRequest) (*ag
 	}, nil
 }
 
-// ApplyIntent 必须在其事务执行期间把该 intent 计入 pending,并在返回前清掉 ——
-// pending_intents 才有资格叫"当前未完成"。
+// ApplyIntent must count the intent as pending for the duration of its transaction and clear
+// it before returning — only then does pending_intents mean "currently unfinished".
 func TestApplyIntent_MarksPendingDuringRun(t *testing.T) {
 	det := snapshot.NewDetector()
 	det.SetCapability(agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_BTRFS_SUBVOLUME)
@@ -118,8 +118,8 @@ func TestApplyIntent_MarksPendingDuringRun(t *testing.T) {
 	}
 }
 
-// 同一 intent_id 并发投递两次:两次都要计入。先结束的那次不能把仍在跑的
-// 那次一起抹掉(否则 pending_intents 会少报,控制面以为节点空闲)。
+// Same intent_id delivered concurrently twice: both must be counted. The first to finish
+// must not erase the one still running (otherwise pending_intents under-reports and the control plane thinks the node is idle).
 func TestHeartbeat_PendingCountsConcurrentDuplicateIntent(t *testing.T) {
 	svc := heartbeatTestService(t)
 	svc.beginIntent("intent-a")

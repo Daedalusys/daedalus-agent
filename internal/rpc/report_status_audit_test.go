@@ -9,11 +9,11 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// 控制面只通过 ReportStatus 看链:拒绝事件必须在 wire 上可见,且 payload
-// 能还原 identity/outcome/args,否则"拒绝"对控制面等于没发生。
+// The control plane sees the chain only through ReportStatus: refusal events must be visible on
+// the wire, and the payload must recover identity/outcome/args; otherwise a refusal never happened to the control plane.
 func TestReportStatus_SurfacesRefusedApplyIntent(t *testing.T) {
-	// 用假事务(空句柄):高危 package 的结局停在 handler 的"改判拒绝",链上
-	// 只有一条 apply_intent.refused,断言才不会被事务自己的事件搅浑。
+	// Use a fake transaction (empty handle): the outcome for high-risk package stops at the handler's
+	// reclassified refusal, leaving only one apply_intent.refused on the chain so assertions are not muddied by transaction events.
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, handleTxFactory(""))
 	defer rig.Cleanup()
 
@@ -66,7 +66,7 @@ func TestReportStatus_SurfacesRefusedApplyIntent(t *testing.T) {
 		t.Errorf("payload.args = %+v, want target=nginx kind=package", payload.Args)
 	}
 
-	// 游标推进后不再重复投递同一条。
+	// After the cursor advances, the same event is not delivered again.
 	next, err := rig.Client.ReportStatus(ctx, &agentv1.ReportStatusRequest{SinceAuditSeq: resp.FinalSeq, MaxEvents: 100})
 	if err != nil {
 		t.Fatalf("ReportStatus(since=%d): %v", resp.FinalSeq, err)

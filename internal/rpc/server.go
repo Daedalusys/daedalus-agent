@@ -106,9 +106,9 @@ type ServiceDeps struct {
 	// when they don't exercise ReportStatus.
 	Audit *audit.Local
 
-	// ToolCaller 是节点侧只读工具调用面。nil 表示未配置 ——
-	// ListTools 返回空工具集,CallTool 一律 FailedPrecondition,
-	// 节点上不存在这条横向通道。
+	// ToolCaller is the node-side read-only tool-call surface. nil means not configured:
+	// ListTools returns an empty tool set and CallTool always fails with FailedPrecondition;
+	// this lateral channel does not exist on the node.
 	ToolCaller *toolcall.Caller
 }
 
@@ -166,8 +166,8 @@ func NewServer(addr string, tlsCfg *tls.Config, deps ServiceDeps) (*Server, erro
 	if deps.RollbackRunner != nil {
 		svc.rollbackRunner = deps.RollbackRunner
 	}
-	// 回滚通道的 token key 装配失败就让启动失败:降级成"永远 REFUSED"的
-	// 回滚通道比启动时报错更难被发现。
+	// If the rollback channel's token key assembly fails, fail startup: a rollback channel
+	// that silently degrades into "always REFUSED" is much harder to notice than a startup error.
 	if err := svc.initRollbackTokens(); err != nil {
 		return nil, err
 	}

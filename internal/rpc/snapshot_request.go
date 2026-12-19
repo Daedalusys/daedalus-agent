@@ -1,12 +1,12 @@
-// SnapshotRequest handler:恒拒绝。
+// SnapshotRequest handler: always refuses.
 //
-// 这个 RPC 的请求体只有 reason(见 proto),没有目标路径,也就无从决定
-// "拍谁"。按 kind 划分的快照点在 ApplyIntent 里建 —— 那次调用同时知道
-// kind 与 target,事务层也已经按 kind 判过有没有回滚点。在这里猜一个
-// 目录拍下去,只会产出一份与 intent 无关、却被记成"计划前快照"的副本。
-//
-// 用 gRPC status 而不是 in-body 拒绝:没有快照就没有需要控制面记录的
-// 载荷,transport 层的失败语义已经足够。
+// This RPC's request body only carries reason (see proto), with no target path, so there
+// is no way to decide what to snapshot. Per-kind snapshot points are created inside
+// ApplyIntent — that call knows both kind and target, and the transaction layer has
+// already checked by kind whether a rollback point exists. Guessing a directory here
+// would only produce a copy unrelated to the intent, yet recorded as a "pre-plan snapshot".
+// Use a gRPC status instead of an in-body refusal: without a snapshot there is no payload
+// for the control plane to record, so transport-level failure semantics suffice.
 package rpc
 
 import (

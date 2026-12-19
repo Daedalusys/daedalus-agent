@@ -15,9 +15,9 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/snapshot"
 )
 
-// 并发拒绝不得写坏链:磁盘上必须仍是 SDK 可全链校验的哈希链,行号连续。
-// 注意断言 Record.Seq(磁盘行号),不要断言 Log 返回值 —— audit.Local 的
-// 内存 seq 明确是 best-effort 缓存(internal/audit/local.go 包注释)。
+// Concurrent refusals must not corrupt the chain: on disk it must still be a hash chain verifiable
+// end-to-end by the SDK, with contiguous line numbers. Assert on Record.Seq (on-disk line number),
+// not the Log return value — audit.Local's in-memory seq is explicitly a best-effort cache (see package comment).
 func TestApplyIntent_ConcurrentRefusalsKeepChainIntact(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -26,8 +26,8 @@ func TestApplyIntent_ConcurrentRefusalsKeepChainIntact(t *testing.T) {
 	}
 	det := snapshot.NewDetector()
 	det.SetCapability(agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE)
-	// 用假事务:高危 package 的准入判定在事务之后(等句柄),真事务会真的
-	// 去调宿主包管理器。
+	// Use a fake transaction: for high-risk package the admission decision happens after the
+	// transaction (waiting for the handle), and a real transaction would actually invoke the host package manager.
 	svc := newAgentService(&config.Config{DataDir: dir}, nil, det, nil, nil, stubTxFactory(nil), auditLog, nil)
 
 	const n = 8
@@ -90,8 +90,8 @@ func TestReportStatus_IncludesServiceApplyFailureOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReportStatus: %v", err)
 	}
-	// PointNone 不进后端选择,所以这条链上记的是事务自己的结局:service.set 缺
-	// spec_json → 执行器 fail-closed 成 persistent failure(不再是 backend_unavailable)。
+	// PointNone does not enter backend selection, so this chain records the transaction's own outcome:
+	// service.set lacks spec_json → the executor fails closed into persistent failure (no longer backend_unavailable).
 	if len(resp.Events) != 1 || resp.Events[0].EventType != "apply_intent.failure" {
 		t.Fatalf("events = %+v, want one apply_intent.failure", resp.Events)
 	}

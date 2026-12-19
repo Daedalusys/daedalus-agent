@@ -1,22 +1,22 @@
-// ApplyIntent handler:准入 + 本地事务 + 审计回报。
+// ApplyIntent handler: admission + local transaction + audit reporting.
 //
-// 准入门按"这次变更有没有回滚点"判,而不是"宿主有没有快照机制":后者
-// 回答的是用什么手段还原,与有没有还原点无关。高危且无回滚点才拒绝;
-// 表外 kind 一律拒绝(fail-closed)。宿主快照机制(btrfs/lvm/snapper)不进
-// MVP 判定,`snapshot_capability` 字段只回报宿主自带了什么。
+// Admission is decided by "does this change have a rollback point", not by "does the host have a snapshot mechanism":
+// the latter answers how restoration would be done, unrelated to whether a restore point exists. Only high-risk
+// intents with no rollback point are refused; unknown kinds are always refused (fail-closed). Host snapshot
+// mechanisms (btrfs/lvm/snapper) do not enter MVP judgement; `snapshot_capability` only reports what the host provides.
 //
-// 审计:
+// Audit:
 //
-// ApplyIntent 的每个终局都进进程级 JSONL 哈希链(internal/audit,单一写入口
-// sdkAudit.LogAudit):进入事务的结局由 internal/tx 写 success / failure /
-// rollback_failed / cancelled / presnapshot_failed;在 tx.Run 之前就终结的
-// 两类结局(准入拒绝、后端选择失败)由本文件写 refused / backend_unavailable。
-// 标准库日志行保留 —— journald 的即时排障视图与链上的取证视图是两种用途。
+// Every ApplyIntent terminal outcome goes into the per-process JSONL hash chain (internal/audit, single write entry
+// sdkAudit.LogAudit): outcomes that enter the transaction are written by internal/tx as success / failure /
+// rollback_failed / cancelled / presnapshot_failed; the two terminal outcomes that happen before tx.Run
+// (admission refusal, backend selection failure) are written here as refused / backend_unavailable.
+// Standard library log lines stay — journald's immediate troubleshooting view and the chain's forensic view serve two different purposes.
 //
-// audit_seq 与链 seq 是两条不同的序列:前者是进程内单调计数器(每次结局 +1,
-// 进程重启归零),后者是链文件的行号(跨重启连续)。两者在某些路径上数值
-// 碰巧相同,但不是契约:响应里的 AuditSeq 保持前者,report_status 的游标
-// 走后者。
+// audit_seq and chain seq are two different sequences: the former is an in-process monotonic counter (+1 per
+// outcome, reset on process restart); the latter is the chain file's line number (continuous across restarts).
+// They happen to be numerically equal on some paths, but that is not a contract: the response's
+// AuditSeq keeps the former, and the report_status cursor uses the latter.
 package rpc
 
 import (
@@ -36,9 +36,9 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/tx"
 )
 
-// knownIntentKinds 是 agent 认识的资源 kind 白名单。用显式列表而不是
-// "PointFor 不返回 None 就算认识":package / service 明明认识却没有回滚点,
-// 两者混在一起会让"不支持这个 kind"与"支持但不承诺回滚"共用一条理由。
+// knownIntentKinds is the whitelist of resource kinds the agent recognizes. Use an explicit list rather than
+// "PointFor does not return None means recognized": package / service are known yet have no rollback point,
+// and mixing the two would make "unsupported kind" and "supported but no rollback promise" share one reason.
 var knownIntentKinds = map[string]struct{}{
 	"file":    {},
 	"package": {},
@@ -50,12 +50,12 @@ func isKnownIntentKind(kind string) bool {
 	return ok
 }
 
-// refuseIntent 记录一次准入拒绝并返回 in-body 的拒绝响应。
+// refuseIntent records an admission refusal and returns an in-body refusal response.
 //
-// 拒绝码只有 REFUSED_SNAPSHOT_CAPABILITY_NONE 可用(proto 没有更贴切的
-// 枚举),真实原因写在 error_message 里 —— 这是已知的命名瑕疵,别让读表
-// 的人把结果码当成唯一理由。拒绝是一次**成功**的 RPC:控制面需要这条
-// 记录,而且 transport 错误分不清"逻辑拒绝"与"链路断了"。
+// The only refusal code available is REFUSED_SNAPSHOT_CAPABILITY_NONE (the proto has no closer
+// enum); the real reason goes in error_message — this is a known naming wart, so readers of the enum
+// should not treat the result code as the whole reason. A refusal is a **successful** RPC: the control plane needs
+// this record, and transport errors cannot distinguish "logical refusal" from "link broken".
 func (s *agentService) refuseIntent(req *agentv1.ApplyIntentRequest, tool, outcome string, extra map[string]string) *agentv1.ApplyIntentResponse {
 	auditSeq := s.auditSeq.Add(1)
 	log.Printf("agent: ApplyIntent refused: intent_id=%q kind=%q target=%q audit_seq=%d — %s",
@@ -80,26 +80,26 @@ func (s *agentService) ApplyIntent(ctx context.Context, req *agentv1.ApplyIntent
 
 	point := rollback.PointForIntent(req)
 
-	// 1. 表外 kind:既没有回滚点,也没有执行器。放行等于让控制面以为
-	// agent 会做点什么,而它什么都不会做。
+	// 1. Unknown kind: it has neither a rollback point nor an executor. Allowing it
+	// would make the control plane think the agent will do something when it will do nothing.
 	if !isKnownIntentKind(req.Kind) {
 		return s.refuseIntent(req, "apply_intent.refused", fmt.Sprintf("refused: unknown intent kind %q", req.Kind), nil), nil
 	}
 
-	// 2. 高危且这个 kind 连"可能产出句柄"都谈不上:拒绝。低危不因缺回滚点
-	// 被拒 —— 该不该做是风险问题,不是能力问题。
+	// 2. High-risk on a kind that cannot even "possibly produce a handle": refuse. Low-risk is not
+	// refused for lacking a rollback point — whether to act is a risk question, not a capability question.
 	//
-	// package / service 的句柄要等 apply 之后才抓得到,它们的判定放在事务
-	// 之后(见第 5 步):有句柄就放行,空句柄对高危拒绝。
+	// package / service handles are only obtainable after apply, so their decision happens
+	// after the transaction (step 5): a non-empty handle passes; an empty handle refuses for high-risk.
 	if point == rollback.PointNone && req.RiskClass == agentv1.RiskClass_RISK_CLASS_HIGH && !exec.HandleCapable(req.Kind) {
 		return s.refuseIntent(req, "apply_intent.refused", fmt.Sprintf("refused: high-risk intent on a kind without rollback point: kind=%s", req.Kind), nil), nil
 	}
 
-	// 3. 目录级 file intent:spec 在这里解析一次,把快照路径注入事务。
-	// 校验必须发生在进事务之前 —— 越界或类型不符的 spec 不该先建快照、
-	// 更不该先写文件;失败也就没有"半截快照"要收拾。
+	// 3. Directory-level file intent: parse the spec once here and inject snapshot paths into the transaction.
+	// Validation must happen before entering the transaction — an out-of-bounds or mistyped spec must not
+	// create a snapshot first, let alone write files; on failure there is no "partial snapshot" to clean up.
 	//
-	// 解析/校验规则只在 internal/filespec 一处,这里不重复判断。
+	// Parsing/validation rules live only in internal/filespec; do not duplicate checks here.
 	var txOpts []tx.Option
 	if point == rollback.PointTree {
 		spec, serr := filespec.Parse(req.SpecJson)
@@ -115,11 +115,11 @@ func (s *agentService) ApplyIntent(ctx context.Context, req *agentv1.ApplyIntent
 		}))
 	}
 
-	// 4. 其余放行。只有**存在回滚点**的 intent 才需要后端:file 恒走内建
-	// copy/tree,卷级(v0 无 producer)才看宿主能力。低危 + 无回滚点的 intent
-	// 根本不建快照,这里若也去选后端,就会把"没有回滚点"错判成"配置错误",
-	// 把整条低危腿拒掉(真机回归:vma/AlmaLinux 9 上低危 package 就是这么
-	// 被拒的)。
+	// 4. Everything else is allowed. Only intents with a **rollback point** need a backend: file always uses the
+	// built-in copy/tree, and volume-level (no producer in v0) consults host capability. Low-risk intents with
+	// no rollback point create no snapshot at all; if backend selection ran here too, "no rollback point" would
+	// be misclassified as "configuration error" and the whole low-risk leg would be refused (real-machine
+	// regression: low-risk package on vma/AlmaLinux 9 was refused exactly this way).
 	var backend rollback.Backend
 	if point != rollback.PointNone {
 		var berr error
@@ -129,8 +129,8 @@ func (s *agentService) ApplyIntent(ctx context.Context, req *agentv1.ApplyIntent
 		}
 	}
 
-	// pending 只覆盖真正进入事务的 intent:准入拒绝已终结,不该把
-	// "未完成工作量"数大。
+	// pending only covers intents that actually enter the transaction: admission refusals have already
+	// terminated and must not inflate the "unfinished work" count.
 	s.beginIntent(req.IntentId)
 	defer s.endIntent(req.IntentId)
 
@@ -140,15 +140,15 @@ func (s *agentService) ApplyIntent(ctx context.Context, req *agentv1.ApplyIntent
 		return nil, err
 	}
 
-	// 5. 高危的 package / service:拿不到回滚锚点就不算数。
+	// 5. High-risk package / service: without a rollback anchor it does not count.
 	//
-	// 为什么放在事务之后:句柄只有执行器在 apply 之后才知道,事务之前判不了。
-	// 为什么"改判"而不是"提前拒":提前拒会把高危装包全部挡在门外 —— 那正是
-	// 这套回滚句柄要解决的事(高危变更本来就没有可承诺的回滚点)。
-	// 低危不受影响:低危变更做不做是风险问题,不是能力问题。
+	// Why after the transaction: the handle is only known to the executor after apply, so it cannot be decided before.
+	// Why "reclassify" rather than "refuse early": refusing early would block all high-risk package installs —
+	// the exact thing this rollback handle exists to solve (high-risk changes generally have no promisable rollback point).
+	// Low-risk is unaffected: whether to perform a low-risk change is a risk question, not a capability question.
 	//
-	// 只改判 SUCCESS:失败结局(TRANSIENT / PERSISTENT)本来就是失败,把它们
-	// 再改成 REFUSED 会让控制面放弃重试一次可能成功的装包。
+	// Only reclassify SUCCESS: failure outcomes (TRANSIENT / PERSISTENT) are already failures; turning them into
+	// REFUSED would make the control plane abandon a retry that might still succeed.
 	if resp.GetResult() == agentv1.ApplyIntentResult_APPLY_INTENT_RESULT_SUCCESS &&
 		req.RiskClass == agentv1.RiskClass_RISK_CLASS_HIGH && exec.HandleCapable(req.Kind) && resp.GetRollbackHandle() == "" {
 		return s.refuseIntent(req, "apply_intent.refused",
@@ -158,15 +158,15 @@ func (s *agentService) ApplyIntent(ctx context.Context, req *agentv1.ApplyIntent
 	return resp, nil
 }
 
-// recordOutcome 把一个"在进入事务之前就已终结"的 ApplyIntent 结局写进进程级
-// 哈希链(与 internal/tx 共用同一条链、同一个写入口)。
+// recordOutcome writes an ApplyIntent outcome that terminated before entering the transaction into the
+// per-process hash chain (same chain and write entry as internal/tx).
 //
-// 为什么在 handler 而不是 tx 里:准入拒绝与后端选择失败都在 tx.Run 之前返回,
-// 根本到不了状态机;不在这里补一笔,链上就分不清"从未收到该 intent"与
-// "收到但按 fail-closed 拒绝" —— 而这正是控制面要展示给审查者的区别。
+// Why in the handler rather than tx: admission refusals and backend selection failures return before tx.Run
+// and never reach the state machine; without this entry the chain could not distinguish "never received the
+// intent" from "received but refused fail-closed" — exactly the distinction the control plane shows auditors.
 //
-// audit 为 nil(测试或未配置链)时直接跳过;写链失败只记日志,绝不改变
-// RPC 的对外结局 —— 与 internal/tx 的处理保持一致。
+// When audit is nil (tests or unconfigured chain) skip it; a chain write failure only logs and never
+// changes the RPC's outward outcome — consistent with internal/tx.
 func (s *agentService) recordOutcome(intentID, tool, outcome string, args map[string]string) {
 	if s.audit == nil {
 		return

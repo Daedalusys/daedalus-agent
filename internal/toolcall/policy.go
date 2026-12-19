@@ -1,8 +1,8 @@
-// policy.go 解析节点侧的远程工具白名单。
+// policy.go parses the node-side remote tool allowlist.
 //
-// 这份白名单与插件运行时的 shared/policy.toml 是两件事:后者管插件自己的
-// 行为边界(shellpolicy 命令白名单、pathguard 目录白名单),这里只回答
-// 「控制面可以通过 RPC 调用这台机器上的哪些工具」。
+// This allowlist is separate from the plugin runtime's shared/policy.toml: the latter governs the
+// plugin's own behaviour boundaries (shellpolicy command allowlist, pathguard directory allowlist);
+// this one only answers which tools on this machine the control plane may call over RPC.
 package toolcall
 
 import (
@@ -11,24 +11,24 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Policy 是节点侧「允许被控制面远程调用的工具」白名单。
+// Policy is the node-side allowlist of tools that the control plane may call remotely.
 type Policy struct {
-	// RemoteTools 是 plugin_id → 工具名集合。
+	// RemoteTools maps plugin_id → set of tool names.
 	RemoteTools map[string]map[string]struct{}
 }
 
-// policyFile 只声明本包关心的键。解码器忽略未匹配的顶层键:策略文件由
-// 控制面下发,键会随版本演进,多一个键不能让节点丢掉整张白名单。
+// policyFile declares only the keys this package cares about. The decoder ignores unmatched
+// top-level keys: the policy file is delivered by the control plane and keys evolve across versions, so an extra key must not make the node drop the whole allowlist.
 type policyFile struct {
 	RemoteTools map[string]any `toml:"remote_tools"`
 }
 
-// LoadPolicy 读取并校验远程工具白名单。
+// LoadPolicy reads and validates the remote tool allowlist.
 //
-// path 为空表示未配置策略(没有远程面);路径非空但读不到是部署事故,必须
-// 报错而不是退化成空策略,否则「白名单文件丢了」会被误当成「本来就没开」。
-// [remote_tools] 内任何形状问题都 fail-closed:宁可让巡检起不来,也不能
-// 把写错的条目静默忽略后继续放行其它条目。
+// An empty path means no policy configured (no remote surface); a non-empty path that cannot be
+// read is a deployment accident and must error rather than degrade into an empty policy, otherwise
+// "the allowlist file went missing" would be mistaken for "it was never enabled". Any shape problem
+// inside [remote_tools] fails closed: better to keep inspection from starting than to silently ignore malformed entries and keep allowing others.
 func LoadPolicy(path string) (Policy, error) {
 	if path == "" {
 		return Policy{}, nil
@@ -65,8 +65,8 @@ func LoadPolicy(path string) (Policy, error) {
 	return pol, nil
 }
 
-// Allows 报告 (pluginID, toolName) 是否在远程白名单内。
-// 空策略不允许任何调用:未配置即没有远程面。
+// Allows reports whether (pluginID, toolName) is in the remote allowlist.
+// An empty policy allows no calls: unconfigured means there is no remote surface.
 func (p Policy) Allows(pluginID, toolName string) bool {
 	tools, ok := p.RemoteTools[pluginID]
 	if !ok {

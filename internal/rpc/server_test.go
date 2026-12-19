@@ -11,7 +11,7 @@
 //     tls.Dial isolates the TLS verifier behavior from gRPC's
 //     transport connector so failures point at the cert layer.
 //
-//  2. RF4 (brief: "daemon 应返回明确错误而非静默失败") demands the
+//  2. RF4 (brief: "the daemon must return a clear error rather than failing silently") demands the
 //     client see a deterministic, recognisable error when the
 //     server's cert is expired. The gRPC transport, on
 //     handshake failure, retries internally and surfaces the

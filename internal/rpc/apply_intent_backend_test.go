@@ -14,8 +14,8 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/tx"
 )
 
-// stubTx 记录收到的 intent 并直接成功:本文件只验准入与后端选择的接线,
-// 不验事务状态机(那是 internal/tx 的事)。
+// stubTx records the received intent and immediately succeeds: this file only verifies admission
+// and backend-selection wiring, not the transaction state machine (that is internal/tx's job).
 type stubTx struct{ seen **agentv1.ApplyIntentRequest }
 
 func (s stubTx) Run(_ context.Context, req *agentv1.ApplyIntentRequest) (*agentv1.ApplyIntentResponse, error) {
@@ -34,14 +34,14 @@ func stubTxFactory(seen **agentv1.ApplyIntentRequest) TxFactory {
 	}
 }
 
-// 无回滚点的 kind **不进后端选择**:它根本不建快照,所以「选不出后端」不该
-// 成为拒绝理由(D9:低危不因缺回滚点被拒)。
+// Kinds with no rollback point do **not** enter backend selection: they create no snapshot at all,
+// so "no backend selected" must not become a refusal reason (D9: low-risk is not refused for lacking a rollback point).
 //
-// 2026-11-12 真机回归:这里曾经断言「service 走到 selectedBackend 必须以
-// backend_unavailable 终局」,把 D9 与「PointNone 也选后端」的矛盾当成契约钉住
-// 了,vma(AlmaLinux 9)上的低危 package 因此被拒。现在钉的是正面契约:照常
-// 进事务、链上不出现 backend_unavailable、pending 归零。未知能力(99)也不该
-// 影响 PointNone —— 没有回滚点就不看能力。
+// 2026-11-12 real-machine regression: this test used to assert that a service reaching selectedBackend
+// must end in backend_unavailable, pinning the contradiction between D9 and "PointNone also selects a backend"
+// as contract; low-risk package intents on vma (AlmaLinux 9) were refused because of it. Now it pins the
+// positive contract: enter the transaction as usual, no backend_unavailable on the chain, pending returns to
+// zero. Unknown capability (99) must not affect PointNone either — with no rollback point, capability is irrelevant.
 func TestApplyIntent_PointNoneSkipsBackendSelectionAndRuns(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -81,7 +81,7 @@ func TestApplyIntent_PointNoneSkipsBackendSelectionAndRuns(t *testing.T) {
 	}
 }
 
-// 无回滚点 + 未配置审计链:照常进事务,不得 panic(recordOutcome 在 nil 链上跳过)。
+// No rollback point + unconfigured audit chain: enters the transaction as usual and must not panic (recordOutcome skips on a nil chain).
 func TestApplyIntent_PointNoneNilAuditDoesNotPanic(t *testing.T) {
 	det := snapshot.NewDetector()
 	det.SetCapability(agentv1.SnapshotCapability(99))
@@ -103,8 +103,8 @@ func TestApplyIntent_PointNoneNilAuditDoesNotPanic(t *testing.T) {
 	}
 }
 
-// selectedBackend 把回滚点形态转发给 SelectBackend:PointVolume + 未知
-// 能力必须拒绝。本期 PointVolume 无 producer,这里钉的是 RPC 层转发契约。
+// selectedBackend forwards the rollback point shape to SelectBackend: PointVolume + unknown
+// capability must be refused. This release has no producer for PointVolume; this pins the RPC-layer forwarding contract.
 func TestSelectedBackend_RefusesUnknownCapabilityForVolume(t *testing.T) {
 	det := snapshot.NewDetector()
 	det.SetCapability(agentv1.SnapshotCapability(99))

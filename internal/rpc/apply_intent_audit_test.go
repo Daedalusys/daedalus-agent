@@ -12,15 +12,14 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/snapshot"
 )
 
-// highRiskRefusalOutcome 是"高危 + package/service + 空句柄"在链上留下的
-// outcome。
+// highRiskRefusalOutcome is the outcome left on the chain by "high-risk + package/service + empty handle".
 //
-// 判定落在事务之后:句柄只有 apply 之后才抓得到,所以高危 package 会先跑完
-// 事务,再由 handler 按"没有回滚锚点"改判拒绝。
+// The decision lands after the transaction: a handle is only obtainable after apply, so
+// high-risk package runs the transaction first, then the handler reclassifies it as refused for lacking a rollback anchor.
 const highRiskRefusalOutcome = "refused: high-risk intent applied but produced no rollback handle: kind=package target=nginx"
 
-// 拒绝结局必须落链:tool / outcome / identity / args 四元组是控制面的
-// 分桶依据,少一个都读不出"是谁、想改什么、为什么被拒"。
+// Refusal outcomes must be recorded on the chain: the tool / outcome / identity / args tuple is the
+// control plane's bucketing basis; missing any one makes it impossible to read who wanted to change what and why it was refused.
 func TestApplyIntent_RefusalWritesAuditEvent(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -73,8 +72,8 @@ func TestApplyIntent_RefusalWritesAuditEvent(t *testing.T) {
 	}
 }
 
-// 表外 kind 也是准入拒绝,且必须落链 —— 控制面不能把"不认识的 kind"
-// 误当成"agent 会做点什么"。
+// Unknown kinds outside the table are also admission refusals and must be recorded on the chain —
+// the control plane must not mistake an unknown kind for "the agent will do something".
 func TestApplyIntent_UnknownKindRefusalWritesAuditEvent(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -100,7 +99,7 @@ func TestApplyIntent_UnknownKindRefusalWritesAuditEvent(t *testing.T) {
 	}
 }
 
-// 测试/未配置链时 audit 为 nil:拒绝路径不得 panic,响应形状不变。
+// With a nil audit chain (tests / unconfigured), the refusal path must not panic and the response shape stays unchanged.
 func TestApplyIntent_RefusalNilAuditDoesNotPanic(t *testing.T) {
 	det := snapshot.NewDetector()
 	det.SetCapability(agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE)
@@ -121,8 +120,8 @@ func TestApplyIntent_RefusalNilAuditDoesNotPanic(t *testing.T) {
 	}
 }
 
-// 拒绝不留 pending:高危 package 现在要先跑事务(句柄在 apply 之后才抓得到),
-// 但事务已收尾,拒绝也不该把在途计数留着。
+// Refusal leaves no pending entry: high-risk package now runs the transaction first (a handle is only
+// obtainable after apply), but the transaction has finished, so refusal must not leave the in-flight count behind.
 func TestApplyIntent_RefusalIsNotPending(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -144,8 +143,8 @@ func TestApplyIntent_RefusalIsNotPending(t *testing.T) {
 	}
 }
 
-// audit_seq(进程内计数)与链 seq(文件行号)是两条序列:重启后链继续、
-// 计数器归零。这里先播一条链记录模拟"上一个进程写过链",再走拒绝。
+// audit_seq (per-process counter) and chain seq (on-disk line number) are two separate sequences:
+// the chain continues across restarts while the counter resets. Seed one chain record here to simulate "a previous process wrote the chain", then exercise refusal.
 func TestApplyIntent_AuditSeqIsNotChainSeq(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)

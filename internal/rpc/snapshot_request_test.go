@@ -14,9 +14,9 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/snapshot"
 )
 
-// SnapshotRequest 的请求体只有 reason,没有目标路径 —— 没有"拍谁"的信息
-// 就拍不出有意义的快照。按 kind 划分的快照点在 ApplyIntent 里建;在这里
-// 猜一个目录拍下去,只会产出一份与 intent 无关的副本。
+// SnapshotRequest's request body only carries reason and has no target path — no information
+// about what to snapshot. Per-kind snapshot points are created in ApplyIntent; guessing a
+// directory here would only produce a copy unrelated to the intent.
 func TestSnapshotRequest_RefusedNoTarget(t *testing.T) {
 	svc := newAgentService(&config.Config{DataDir: t.TempDir()}, nil, snapshot.NewDetector(), nil, noopBackend{}, nil, nil, nil)
 
