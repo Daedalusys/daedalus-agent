@@ -1,8 +1,6 @@
-// snapper 后端的形状测试。
+// Shape tests for the snapper backend.
 //
-// snapper.go 在 Task 4 之前没有任何测试:它把快照号写进 sidecar、
-// Restore 再读回来执行 undochange。这里钉住三件事 —— 命令形状、sidecar
-// 内容、以及"拿不到号/号不合法时绝不猜"。
+// These pin three things: command shape, sidecar contents, and "never guess when the number is missing or invalid".
 package rollback
 
 import (
@@ -12,8 +10,8 @@ import (
 	"testing"
 )
 
-// create 的 stdout 是唯一可靠快照号来源:把它原样落进 sidecar,并断言
-// 命令形状仍是 `snapper -c root create --type pre --description ...`。
+// create's stdout is the only reliable source of the snapshot number: store it verbatim in the sidecar and assert
+// the command shape is still `snapper -c root create --type pre --description ...`.
 func TestSnapperCreateWritesSidecarNumber(t *testing.T) {
 	resetRunCommand(t)
 	resetRunCommandOutput(t)
@@ -53,8 +51,7 @@ func TestSnapperCreateWritesSidecarNumber(t *testing.T) {
 	}
 }
 
-// stdout 里没有可解析的号:报错,且绝不写 sidecar —— 写错号等于回滚时
-// 打错目标。
+// stdout has no parseable number: error and never write a sidecar — a wrong number would restore the wrong target.
 func TestSnapperCreateRefusesNoNumber(t *testing.T) {
 	resetRunCommand(t)
 	resetRunCommandOutput(t)
@@ -72,7 +69,7 @@ func TestSnapperCreateRefusesNoNumber(t *testing.T) {
 	}
 }
 
-// Restore 读 sidecar 的号,执行 `undochange <n>..0`。
+// Restore reads the number from the sidecar and runs `undochange <n>..0`.
 func TestSnapperRestoreUndoesRange(t *testing.T) {
 	resetRunCommand(t)
 
@@ -97,7 +94,7 @@ func TestSnapperRestoreUndoesRange(t *testing.T) {
 	}
 }
 
-// sidecar 不是数字:报错,且一个命令都不执行 —— 别把可疑值发给宿主。
+// A non-numeric sidecar errors and runs no command — never send a suspicious value to the host.
 func TestSnapperRestoreRejectsNonNumericSidecar(t *testing.T) {
 	resetRunCommand(t)
 	called := 0

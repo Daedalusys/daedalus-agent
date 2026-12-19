@@ -7,30 +7,29 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/filespec"
 )
 
-// Point 是一次 intent 的回滚点形态。
+// Point is the rollback-point shape for an intent.
 type Point int
 
 const (
-	// PointNone 表示这类变更没有可还原的快照点:改了宿主状态,文件级还原救不了。
+	// PointNone means the change has no restorable snapshot point: it mutated host state that file-level restore cannot recover.
 	PointNone Point = iota
-	// PointFile 表示回滚点是单个文件的副本,由内建的 copy 后端落地。
+	// PointFile means the rollback point is a copy of one file, handled by the built-in copy backend.
 	PointFile
-	// PointTree 表示回滚点是一组点名路径的内容寻址快照,由内建的 tree
-	// 后端落地。与 PointFile 的区别只在"备份的形状",不在宿主能力。
+	// PointTree means the rollback point is a content-addressed snapshot of a named set of paths, handled by the
+	// built-in tree backend. It differs from PointFile only in the backup shape, not in host capability.
 	PointTree
-	// PointVolume 表示回滚点在卷层。本期**没有 producer**:卷级还原属于
-	// daedalus-atomic 侧(bootc 镜像层 + 子卷),且 LVM 的 lvconvert --merge
-	// 要卸载或重启才生效,agent 承诺不了即时还原。常量先占位,方便
-	// SelectBackend 把"形态 + 宿主能力"两个输入的语义钉死;等 atomic 侧
-	// 接入时再接 producer。
+	// PointVolume means the rollback point is at the volume layer. No producer emits it: volume-level restore belongs
+	// to daedalus-atomic (bootc image layer + subvolumes), and LVM's lvconvert --merge
+	// only takes effect after unmount or reboot, so the agent cannot promise immediate restore. The constant is reserved so
+	// SelectBackend pins the semantics of the shape + host-capability inputs; wire a producer when the atomic side lands.
 	PointVolume
 )
 
-// PointFor 按资源 kind 返回回滚点形态。表外 kind 一律 PointNone ——
-// 「不认识的 kind」不能被当成「有回滚点」。
+// PointFor returns the rollback-point shape for a resource kind. Unknown kinds always return PointNone —
+// an unknown kind must never be treated as having a rollback point.
 //
-// 唯一的表是 objectmodel.HasRollbackPoint,本包不复制它:多一份硬编码就会
-// 在 SDK 增删 kind 时悄悄走偏。
+// The only table is objectmodel.HasRollbackPoint; this package does not copy it, because a second hardcoded
+// table would silently drift when the SDK adds or removes kinds.
 func PointFor(kind string) Point {
 	if objectmodel.HasRollbackPoint(objectmodel.Kind(kind)) {
 		return PointFile
@@ -38,12 +37,12 @@ func PointFor(kind string) Point {
 	return PointNone
 }
 
-// PointForIntent 在 PointFor 之上再看 spec 形状:同一个 file kind,旧形态
-// (只有 content)是单文件回滚点,entries 形态是一组路径的目录回滚点。
+// PointForIntent extends PointFor with the spec shape: for the same file kind, the legacy shape
+// (content only) is a single-file rollback point, while the entries shape is a directory rollback point.
 //
-// spec 解析不了时退回 kind 给出的单文件点:看不出版本形状,就按最保守的
-// 「先快照再写」处理。真要是目录 spec,单文件快照会在目录上失败,宿主仍然
-// 不被改动 —— 比"判成无回滚点、裸写一把"安全。
+// If the spec cannot be parsed, fall back to the single-file point from the kind: when the version shape is unknown,
+// use the conservative "snapshot before write" behavior. If it really is a directory spec, the single-file snapshot
+// fails on the directory and the host stays untouched — safer than deciding "no rollback point" and writing bare.
 func PointForIntent(intent *agentv1.ApplyIntentRequest) Point {
 	if intent == nil {
 		return PointNone

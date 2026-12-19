@@ -2,8 +2,8 @@ package rollback
 
 import "testing"
 
-// 计划期的 `apt history-info` 也是英文键("Start time")才解析得出来;宿主
-// locale 会把它翻掉,所以命令缝统一固定 C locale。
+// Plan parsing of `apt history-info` also requires English keys ("Start time"); host
+// locale would translate them, so the command seam fixes the C locale.
 func TestNewCmdForcesCLocale(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 

@@ -8,13 +8,13 @@ import (
 	"testing"
 )
 
-// fakeRunner 替换 runCommand 缝:记录 argv,按命令注入失败。
+// fakeRunner replaces the runCommand seam: records argv and injects failures by command.
 type fakeRunner struct {
 	mu    sync.Mutex
 	calls []string
 	fail  map[string]error
 
-	// block 非 nil 时,每次调用先等它;started 用来告诉测试"第一发已经进来了"。
+	// When block is non-nil, each call waits on it first; started tells the test that the first call has entered.
 	block   chan struct{}
 	started chan struct{}
 	once    sync.Once
@@ -51,7 +51,7 @@ func withFakeRun(t *testing.T, f *fakeRunner) {
 	runCommand = f.run
 }
 
-// 原生撤销是白名单里的合法形状:必须真的执行它。
+// Native undo is a valid whitelisted shape and must actually execute.
 func TestApply_AllowsNativeUndo(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -70,7 +70,7 @@ func TestApply_AllowsNativeUndo(t *testing.T) {
 	}
 }
 
-// 销毁性步骤没标人审 → 直接拒绝,且一个命令都不执行。
+// A destructive step without review is rejected immediately and no command is executed.
 func TestApply_RejectsUnmarkedDestructiveStep(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -80,7 +80,7 @@ func TestApply_RejectsUnmarkedDestructiveStep(t *testing.T) {
 		Kind:    StepFileDelete,
 		Command: "rm -rf /var/lib/nginx",
 		Handle:  "dnf-history:42",
-		// HumanReview 漏标
+		// HumanReview intentionally omitted
 	}})
 	if !errors.Is(err, ErrDestructiveNeedsReview) {
 		t.Fatalf("got %v, want ErrDestructiveNeedsReview", err)
@@ -90,11 +90,11 @@ func TestApply_RejectsUnmarkedDestructiveStep(t *testing.T) {
 	}
 }
 
-// aptOwnedFake 伪造一台"nginx 已装"的宿主:执行期复核 rm 路径要重查
-// apt 历史日志(拿包名)、dpkg 的 conffile 记录与文件清单。
+// aptOwnedFake fakes a host with nginx installed: runtime ownership checks for rm paths re-query
+// apt history logs (for package names), dpkg conffile records, and file listings.
 //
-// -L 里带目录(真机形状),所以归属判定必须精确匹配 conffile —— 按目录
-// 前缀放行会让 /etc 下的任何文件都算"包拥有"。
+// -L includes directories (real-host shape), so ownership must match the conffile exactly — allowing a directory
+// prefix would make every file under /etc "package-owned".
 func aptOwnedFake() *fakeCommands {
 	fc := newFakeCommands()
 	fc.out["dpkg-query -L nginx"] = strings.Join([]string{
@@ -111,7 +111,7 @@ func aptOwnedFake() *fakeCommands {
 	return fc
 }
 
-// withAptOwnedHost 装上 apt 的命令回包与历史日志(包名只能从日志重查)。
+// withAptOwnedHost installs apt command replies and history logs (package names can only be re-queried from the log).
 func withAptOwnedHost(t *testing.T) *fakeCommands {
 	t.Helper()
 	fc := aptOwnedFake()
@@ -120,7 +120,7 @@ func withAptOwnedHost(t *testing.T) *fakeCommands {
 	return fc
 }
 
-// 重查到的 conffile + 标了人审 → 放行。
+// Re-queried conffile + human-review marker permits execution.
 func TestApply_AllowsPackageOwnedRmAfterReview(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -141,7 +141,7 @@ func TestApply_AllowsPackageOwnedRmAfterReview(t *testing.T) {
 	}
 }
 
-// 路径不在**重查**到的记录里 → 拒绝。句柄是包管理器给的,不该能删包以外的文件。
+// Path not found in the re-queried records is rejected: the handle comes from the package manager, so it must not delete files outside the package.
 func TestApply_RejectsNonPackageOwnedRm(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -162,8 +162,8 @@ func TestApply_RejectsNonPackageOwnedRm(t *testing.T) {
 	}
 }
 
-// 包拥有(文件清单里有)但不是 conffile 的文件也不能删:apt-get remove 已经
-// 处理掉非配置文件,删除步越界就是越权。
+// A file owned by the package (present in the file listing) but not a conffile must not be deleted either: apt-get remove already
+// handles non-config files, so a delete step going beyond that is overreach.
 func TestApply_RejectsOwnedButNonConffile(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -172,7 +172,7 @@ func TestApply_RejectsOwnedButNonConffile(t *testing.T) {
 	r := NewStepRunner()
 	err := r.Run(context.Background(), []Step{{
 		Kind:        StepFileDelete,
-		Command:     "rm -rf /usr/sbin/nginx", // 在 -L 里,但不是 conffile
+		Command:     "rm -rf /usr/sbin/nginx", // in -L, but not a conffile
 		HumanReview: true,
 		Handle:      aptNginxHandle,
 	}})
@@ -184,8 +184,8 @@ func TestApply_RejectsOwnedButNonConffile(t *testing.T) {
 	}
 }
 
-// -L 会列出 /etc 这类目录。归属判定不许按目录前缀放行,否则 /etc/passwd 也
-// 算"包拥有",整个闸门形同虚设。
+// -L lists directories like /etc. Ownership must not allow a directory prefix, or /etc/passwd would
+// count as "package-owned" and the whole gate would be meaningless.
 func TestApply_RejectsRmUnderOwnedDirectory(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -194,7 +194,7 @@ func TestApply_RejectsRmUnderOwnedDirectory(t *testing.T) {
 	r := NewStepRunner()
 	err := r.Run(context.Background(), []Step{{
 		Kind:        StepFileDelete,
-		Command:     "rm -rf /etc/passwd", // /etc 在 -L 里,但 /etc/passwd 不是
+		Command:     "rm -rf /etc/passwd", // /etc is in -L, but /etc/passwd is not
 		HumanReview: true,
 		Handle:      aptNginxHandle,
 	}})
@@ -206,8 +206,8 @@ func TestApply_RejectsRmUnderOwnedDirectory(t *testing.T) {
 	}
 }
 
-// 步骤自己声明的 OwnedPaths 不参与判定:清单只有一个来源(按句柄重查)。
-// 否则请求方只要声明一句"这些路径归我",就能删任何东西。
+// Step-declared OwnedPaths does not participate in the check: there is only one source of truth (re-query by handle).
+// Otherwise a requester could declare "these paths are mine" and delete anything.
 func TestApply_IgnoresStepDeclaredOwnedPaths(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -219,7 +219,7 @@ func TestApply_IgnoresStepDeclaredOwnedPaths(t *testing.T) {
 		Command:     "rm -rf /etc/shadow",
 		HumanReview: true,
 		Handle:      aptNginxHandle,
-		OwnedPaths:  []string{"/etc/shadow"}, // 请求方自带清单,不算数
+		OwnedPaths:  []string{"/etc/shadow"}, // requester-supplied list, ignored
 	}})
 	if !errors.Is(err, ErrPathNotOwned) {
 		t.Fatalf("got %v, want ErrPathNotOwned", err)
@@ -229,7 +229,7 @@ func TestApply_IgnoresStepDeclaredOwnedPaths(t *testing.T) {
 	}
 }
 
-// 重查失败 → fail-closed:拿不到证明就不执行,不猜、不放行。
+// Lookup fails -> fail closed: without proof do not execute, do not guess, do not allow.
 func TestApply_RejectsFileDeleteWhenOwnershipLookupFails(t *testing.T) {
 	for _, key := range []string{
 		"dpkg-query -L nginx",
@@ -257,7 +257,7 @@ func TestApply_RejectsFileDeleteWhenOwnershipLookupFails(t *testing.T) {
 		})
 	}
 
-	// 历史日志读不了 → 包名查不到 → 同样拒绝。
+	// History log unreadable -> package name not found -> rejected as well.
 	t.Run("apt history log unreadable", func(t *testing.T) {
 		fr := newFakeRunner()
 		withFakeRun(t, fr)
@@ -280,8 +280,8 @@ func TestApply_RejectsFileDeleteWhenOwnershipLookupFails(t *testing.T) {
 	})
 }
 
-// 句柄不是 apt 类 → 没有可证明的文件清单,拒执行删除步(fail-closed)。
-// 即便步骤自带 OwnedPaths 也不行:那等于让调用方自己声明能删什么。
+// Non-apt handle -> no provable file manifest, so reject the delete step (fail closed).
+// Step-supplied OwnedPaths does not help: that would let the caller declare what it can delete.
 func TestApply_RejectsFileDeleteForNonAptHandle(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -302,7 +302,7 @@ func TestApply_RejectsFileDeleteForNonAptHandle(t *testing.T) {
 	}
 }
 
-// 第一步失败 → 立刻停,后面的步骤一个都不跑(不自动重试、不跳步继续)。
+// First step fails -> stop immediately; no later step runs (no auto-retry, no skipping ahead).
 func TestApply_StopsOnFirstFailure(t *testing.T) {
 	fr := newFakeRunner()
 	fr.fail["systemctl start b.service"] = errors.New("exit status 1")
@@ -323,7 +323,7 @@ func TestApply_StopsOnFirstFailure(t *testing.T) {
 	}
 }
 
-// 同一个 handle 同时只允许一个 APPLY:第二个必须被拒,而不是排队等。
+// Only one APPLY is allowed per handle at a time: the second must be rejected, not queued.
 func TestApply_ConcurrentSameHandleRejected(t *testing.T) {
 	fr := newFakeRunner()
 	fr.block = make(chan struct{})
@@ -350,13 +350,13 @@ func TestApply_ConcurrentSameHandleRejected(t *testing.T) {
 		t.Fatalf("first Run: %v", err)
 	}
 
-	// 第一次跑完之后锁必须释放,同一个 handle 可以再来一次。
+	// The lock must be released after the first run, so the same handle can run again.
 	if err := r.Run(context.Background(), steps); err != nil {
 		t.Fatalf("Run after completion: %v", err)
 	}
 }
 
-// 不在白名单里的命令形状 → 拒绝。
+// A command shape outside the whitelist is rejected.
 func TestApply_RejectsCommandOutsideWhitelist(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)
@@ -375,7 +375,7 @@ func TestApply_RejectsCommandOutsideWhitelist(t *testing.T) {
 	}
 }
 
-// MANUAL 步不执行(只给人看),但整条计划照样能 APPLY。
+// MANUAL steps are not executed (human checklist only), but the plan still applies.
 func TestApply_SkipsManualSteps(t *testing.T) {
 	fr := newFakeRunner()
 	withFakeRun(t, fr)

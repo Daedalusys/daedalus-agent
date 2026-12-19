@@ -2,19 +2,18 @@
 // uses to take a pre-ApplyIntent snapshot and to restore from it
 // on failure.
 //
-// 后端分两层语义:
+// Backends have two layers of semantics:
 //
-//   - copy 后端(CopyBackend)是生产路径。纯 Go 单文件副本,不依赖宿主
-//     上的任何二进制;回滚点由 kind 决定(目前只有 file)。
-//   - btrfs / rsync / lvm / snapper 是宿主自带机制,对应 BtrfsBackend /
-//     RsyncBackend / lvmSnapBackend / snapperBackend。snapshot 包会探测并
-//     上报它们,但只有 PointVolume 才把它们选进回滚路径;PointVolume 本期
-//     没有 producer(卷级还原归 atomic 侧,见 daedalus-agent#8)。rsync
-//     只复制文件,即便 PointVolume 也不选它。
+//   - The copy backend (CopyBackend) is the production path: a pure-Go single-file copy with no
+//     host binaries; the rollback point comes from the kind (currently only file).
+//   - btrfs / rsync / lvm / snapper are host-native mechanisms, mapped to BtrfsBackend /
+//     RsyncBackend / lvmSnapBackend / snapperBackend. The snapshot package probes and
+//     reports them, but only PointVolume selects them into the rollback path; PointVolume has no
+//     producer (volume restore belongs to the atomic side, see daedalus-agent#8). rsync copies files only and is not selected even for PointVolume.
 //
-// 包内沿用 hook 替换惯例:多数测试只需替换包级 `runCommand`;另有
-// `runCommandOutput` 覆盖"答案在 stdout 里"的命令(snapper 会打印刚建的
-// 快照号)。生产代码一律经这两个变量调 exec.Command,测试替换成录制 fake。
+// The package follows the hook-substitution convention: most tests only replace package-level `runCommand`;
+// `runCommandOutput` covers commands whose answer is on stdout (snapper prints the newly created
+// snapshot number). Production code always calls exec.Command through those two variables; tests replace them with recording fakes.
 package rollback
 
 import (
@@ -41,9 +40,9 @@ var runCommand = func(name string, args ...string) error {
 	return c.Run()
 }
 
-// runCommandOutput 是"答案在 stdout 里"的命令的注入缝(snapper 会打印
-// 刚建的快照号)。与 internal/snapshot/capability.go 的同名缝保持同形,
-// 免得多套惯例并存。
+// runCommandOutput is the injection seam for commands whose answer is on stdout (snapper prints
+// the newly created snapshot number). It mirrors the seam of the same name in internal/snapshot/capability.go
+// so the convention does not fork.
 var runCommandOutput = func(name string, args ...string) ([]byte, error) {
 	c := newCmd(name, args...)
 	return c.Output()
@@ -52,20 +51,20 @@ var runCommandOutput = func(name string, args ...string) ([]byte, error) {
 // Backend is the on-host snapshot / restore primitive the tx
 // state machine consumes.
 //
-// 路径语义按后端而异,调用方必须知情:
+// Path semantics vary by backend; callers must know the difference:
 //
-//   - BtrfsBackend / RsyncBackend 把 <sourcePath> / <snapshotPath> /
-//     <targetPath> 都当**文件系统路径**。
-//   - lvmSnapBackend 按**逻辑卷**寻址:<sourcePath> / <targetPath> 是
-//     LV 设备路径(如 /dev/vg0/root),<snapshotPath> 只是快照 LV 的命名
-//     来源,不是路径。
-//   - snapperBackend 按**配置 + 快照号**寻址:<snapshotPath> 是承载快照号
-//     的 sidecar 文件,<sourcePath> 只进描述文本。
+//   - BtrfsBackend / RsyncBackend treat <sourcePath> / <snapshotPath> /
+//     <targetPath> as **filesystem paths**.
+//   - lvmSnapBackend addresses **logical volumes**: <sourcePath> / <targetPath> are
+//     LV device paths (e.g. /dev/vg0/root), and <snapshotPath> is only the name source
+//     of the snapshot LV, not a path.
+//   - snapperBackend addresses **config + snapshot number**: <snapshotPath> is the
+//     sidecar file carrying the snapshot number, and <sourcePath> only goes into the description text.
 //
-// 换言之 copy 后端的 sourcePath / targetPath 都是**文件路径**(被改文件
-// 本体与还原目标),btrfs / rsync 的也是路径,lvm/snapper 的不是;把
-// lvm/snapper 接进生产路径之前必须先解决快照源的选择问题(见
-// SelectBackend 的调用方)。
+// In short, sourcePath and targetPath for the copy backend are **file paths** (the modified file
+// itself and the restore target), and btrfs / rsync also take paths; lvm / snapper do not. Before wiring
+// lvm / snapper into the production path, the snapshot-source selection must be resolved (see
+// SelectBackend's callers).
 type Backend interface {
 	// CreateSnapshot captures <sourcePath> into <snapshotPath>.
 	// The semantics depend on the backend:
@@ -91,9 +90,9 @@ type Backend interface {
 	Restore(snapshotPath, targetPath string) error
 }
 
-// PathSetBackend 能一次留一组路径的副本。它是 Backend 之外的可选能力:
-// 单路径后端(CopyBackend)不实现它,tx 因此可以按类型断言选分支,而不是
-// 给现有接口硬塞一个用不上的方法。
+// PathSetBackend can capture copies of a set of paths in one call. It is an optional capability beyond Backend:
+// single-path backends (CopyBackend) do not implement it, so tx can pick a branch by type assertion instead of
+// forcing an unused method into the existing interface.
 type PathSetBackend interface {
 	Backend
 	CreateSnapshotSet(paths []string, snapshotPath string) error
@@ -102,27 +101,27 @@ type PathSetBackend interface {
 
 var _ PathSetBackend = (*TreeBackend)(nil)
 
-// SelectBackend 把「回滚点形态 + 宿主能力」映射到具体的回滚后端。
+// SelectBackend maps a rollback-point shape + host capability to a concrete rollback backend.
 //
-// 两个输入的分工:
+// Division of labor between the two inputs:
 //
-//   - Point 决定"这次变更有没有还原手段"。PointFile / PointTree 恒走内建
-//     后端,与宿主能力无关 —— 把文件路径喂给 lvcreate 会被 lvm.go 的
-//     /dev/ 守卫拒绝,进而让 LVM 宿主上的所有 file intent 直接坏掉。
-//   - capability 只在 PointVolume 时有发言权:它回答"用哪种宿主手段还原"。
+//   - Point decides whether the change has a restore mechanism. PointFile / PointTree always use a built-in
+//     backend regardless of host capability — feeding a file path to lvcreate would be rejected by lvm.go's
+//     /dev/ guard, breaking every file intent on LVM hosts.
+//   - capability only has a say for PointVolume: it answers which host mechanism to use for restore.
 //
-// PointNone 一律拒绝;PointVolume 上不认识的能力也拒绝,不猜:猜错会拿
-// 错的后端去动宿主。rsync 只能复制文件,覆盖不了卷级状态,因此也不接受。
+// PointNone is always rejected; unknown capabilities for PointVolume are also rejected rather than guessed, because
+// a wrong guess would use the wrong backend on the host. rsync copies files only and cannot cover volume-level state, so it is rejected too.
 //
-// tree 后端需要数据目录来定位快照集合;这里没有 dataDir 可传,生产路径必须
-// 用 SelectBackendFor。本函数对 PointTree 仍返回一个 dataDir 为空的
-// TreeBackend,它在真正建快照时会 fail-closed,而不是悄悄写到相对路径。
+// The tree backend needs a data directory to locate snapshot sets; there is no dataDir to pass here, so production must
+// use SelectBackendFor. For PointTree this function still returns a TreeBackend with an empty dataDir,
+// which fails closed when actually creating a snapshot instead of silently writing to a relative path.
 func SelectBackend(point Point, capability agentv1.SnapshotCapability) (Backend, error) {
 	return SelectBackendFor(point, capability, "")
 }
 
-// SelectBackendFor 是 SelectBackend 的带数据目录版本:生产路径用这个,
-// 让 tree 后端知道 GC 该扫哪里。
+// SelectBackendFor is SelectBackend with a data directory: production uses this so
+// the tree backend knows where GC should scan.
 func SelectBackendFor(point Point, capability agentv1.SnapshotCapability, dataDir string) (Backend, error) {
 	switch point {
 	case PointFile:

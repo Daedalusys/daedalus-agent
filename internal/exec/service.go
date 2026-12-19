@@ -10,11 +10,11 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// service.set 的 kind 字符串。上线的是**资源 kind**(objectmodel.Kind
-// 的 "service"),不是 core 风险判定表内部用的适配器名 "service.set"。
+// The kind string for service.set. The shipped value is the **resource kind** (objectmodel.Kind's
+// "service"), not the adapter name "service.set" used inside core's risk table.
 const kindService = "service"
 
-// service.set 的 desired_state 冻结四值。
+// desired_state freezes to four values for service.set.
 const (
 	stateStarted  = "started"
 	stateStopped  = "stopped"
@@ -22,7 +22,7 @@ const (
 	stateDisabled = "disabled"
 )
 
-// serviceVerbs 是 desired_state → systemctl 子命令的冻结映射。
+// serviceVerbs maps desired_state -> systemctl subcommand (frozen).
 var serviceVerbs = map[string]string{
 	stateStarted:  "start",
 	stateStopped:  "stop",
@@ -30,27 +30,27 @@ var serviceVerbs = map[string]string{
 	stateDisabled: "disable",
 }
 
-// unitNameRe 是 systemd 单元名的白名单。形状:名字段 + 已知单元后缀。
-// 名字段首字符限定为字母数字,后缀收窄到 systemd 认识的类型 —— 这样
-// "--foo" / "/etc/passwd" / 带空白的注入串都进不来。
+// unitNameRe is the whitelist for systemd unit names. Shape: name part + known unit suffix.
+// The name's first character is restricted to alphanumeric and the suffix is narrowed to systemd-known types — so
+// "--foo" / "/etc/passwd" / injection strings with whitespace cannot enter.
 var unitNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]*\.(service|socket|target|timer|mount|automount|path|slice|scope|swap|device)$`)
 
-// ValidUnitName 报告 name 是否是合法的 systemd 单元名。
+// ValidUnitName reports whether name is a valid systemd unit name.
 //
-// 白名单正则只在本包存在一份:句柄里带回来的单元名(internal/rollback 生成
-// 反向动词时要用)必须过同一道门。
+// The whitelist regex exists only once, in this package: unit names carried back in handles (used by internal/rollback
+// to build reverse verbs) must pass the same gate.
 func ValidUnitName(name string) bool {
 	return unitNameRe.MatchString(name)
 }
 
-// serviceSpec 是 service.set 的 SpecJson schema。
+// serviceSpec is the SpecJson schema for service.set.
 type serviceSpec struct {
 	DesiredState string `json:"desired_state"`
 }
 
-// parseServiceSpec 解析并校验 spec。desired_state 必须显式给出四值之一 ——
-// service 的"默认动作"没有像 package 那样的唯一自然解读(启动还是启用?),
-// 缺失即无法判定,拒绝。未知键同样拒(手改注入的多余键即拒)。
+// parseServiceSpec parses and validates spec. desired_state must explicitly be one of the four values —
+// service has no single natural default the way package does (start or enable?),
+// so absence is undecidable and rejected. Unknown keys are rejected too (extra hand-edited/injected keys rejected).
 func parseServiceSpec(specJSON string) (string, error) {
 	raw := strings.TrimSpace(specJSON)
 	if raw == "" || raw == "null" {
@@ -68,7 +68,7 @@ func parseServiceSpec(specJSON string) (string, error) {
 	return spec.DesiredState, nil
 }
 
-// unitState 是一次观测读到的单元状态。
+// unitState is the unit state from one observation.
 type unitState struct {
 	LoadState     string
 	ActiveState   string
@@ -76,18 +76,18 @@ type unitState struct {
 	SubState      string
 }
 
-// serviceExecutor 实现 service.set。无状态,可复用。
+// serviceExecutor implements service.set. Stateless and reusable.
 type serviceExecutor struct{}
 
-// Apply 把 service.set 落到宿主 systemd 上。
+// Apply applies service.set to host systemd.
 //
-// 观测一次读全 LoadState / ActiveState / UnitFileState:
+// One observation reads LoadState / ActiveState / UnitFileState together:
 //
-//   - **不能靠退出码判存在性**:`systemctl show <不存在的单元>` 仍返回
-//     rc=0(只有 LoadState=not-found),`systemctl is-enabled` 对 disabled
-//     单元则返回 rc=1 —— 两个方向都会把观测判反(core#62 记过后者)。
-//   - 单元不存在一律拒绝:否则 stop/disable 会因"当前不是 active/enabled"
-//     直接 no-op 回 SUCCESS,把"改错了单元名"伪装成"已到位"。
+//   - **Do not judge existence by exit code**: `systemctl show <missing unit>` still returns
+//     rc=0 (only LoadState=not-found), while `systemctl is-enabled` returns rc=1 for a disabled
+//     unit — either direction can invert the observation (core#62 recorded the latter).
+//   - A missing unit is always rejected: otherwise stop/disable would no-op to SUCCESS because "it is not active/enabled",
+//     disguising "wrong unit name" as "already in desired state".
 func (serviceExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentRequest) error {
 	unit := intent.Target
 	if !unitNameRe.MatchString(unit) {
@@ -109,7 +109,7 @@ func (serviceExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReq
 		}
 	case stateStopped:
 		if st.ActiveState != "active" {
-			// inactive / failed / activating 之下再 stop 都是空操作。
+			// stop is a no-op for inactive / failed / activating.
 			return nil
 		}
 	case stateEnabled:
@@ -124,8 +124,8 @@ func (serviceExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReq
 	if err := runSystemctl(ctx, serviceVerbs[state], unit); err != nil {
 		return err
 	}
-	// 只有真动过单元才留句柄:no-op 的"回滚"会把本来就在跑的服务停掉。
-	// 这里用的 st 是上面观测到的**前置**状态,不是变更后的结果。
+	// Only record a handle if the unit was actually changed: a no-op "rollback" would stop a service that was already running.
+	// The st used here is the **prior** state observed above, not a post-change result.
 	if col := collectorFrom(ctx); col != nil {
 		col.setService(encodeServiceState(unit, ServiceState{
 			ActiveState:   st.ActiveState,
@@ -136,10 +136,10 @@ func (serviceExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReq
 	return nil
 }
 
-// RollbackHandle 回传 service 的前置状态句柄。
+// RollbackHandle returns the prior-state handle for service.
 //
-// 前置状态在 Apply 期间(变更之前)就抓好了,这里只是把它交出去:apply 之后
-// 再观测一次读到的是变更结果,拿它算反向动词只会原地打转。
+// The prior state is captured during Apply (before the change); this only hands it over: observing again after apply
+// would read the changed result and computing reverse verbs from it would just spin in place.
 func (serviceExecutor) RollbackHandle(ctx context.Context, _ *agentv1.ApplyIntentRequest) (string, error) {
 	col := collectorFrom(ctx)
 	if col == nil {
@@ -148,8 +148,8 @@ func (serviceExecutor) RollbackHandle(ctx context.Context, _ *agentv1.ApplyInten
 	return col.serviceHandle(), nil
 }
 
-// showUnitState 一次读全单元的三个属性。拿不到 LoadState 视为无法观测
-// (fail-closed),不猜。
+// showUnitState reads three unit properties in one call. Missing LoadState means unobservable
+// (fail closed), no guessing.
 func showUnitState(ctx context.Context, unit string) (unitState, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return unitState{}, fmt.Errorf("exec: service.set %q cancelled: %w", unit, ctxErr)
@@ -188,7 +188,7 @@ func showUnitState(ctx context.Context, unit string) (unitState, error) {
 	return st, nil
 }
 
-// runSystemctl 发一条变更动词。
+// runSystemctl sends one change verb.
 func runSystemctl(ctx context.Context, verb, unit string) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("exec: service.set %s %q cancelled: %w", verb, unit, ctxErr)
@@ -203,12 +203,12 @@ func runSystemctl(ctx context.Context, verb, unit string) error {
 	return nil
 }
 
-// classifySystemctlError 把 systemctl 输出归类成可重试性。判据不明时按
-// PERSISTENT 处理(不可重试),与 package 同款 fail-closed 姿态。
+// classifySystemctlError classifies systemctl output into retryability. Unclear criterion is treated as
+// PERSISTENT (non-retryable), same fail-closed posture as package.
 func classifySystemctlError(output string, err error) error {
 	low := strings.ToLower(output)
 
-	// dbus / systemd 侧不可达或未就绪 → 等一下再试可能就好。
+	// dbus / systemd unreachable or not ready -> retry later may work.
 	for _, p := range []string{
 		"failed to connect to bus",
 		"failed to get d-bus connection",
@@ -222,7 +222,7 @@ func classifySystemctlError(output string, err error) error {
 		}
 	}
 
-	// 单元不存在 → 重试无益。
+	// Unit missing -> retry cannot help.
 	for _, p := range []string{
 		"could not be found",
 		"not found",

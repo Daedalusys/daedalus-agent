@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-// treeFixture 建一个 dataDir + snapshots 根,并把 TreeBackend 指过去。
 func treeFixture(t *testing.T) (dataDir string, b *TreeBackend) {
 	t.Helper()
 	dataDir = t.TempDir()
@@ -31,7 +30,7 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-// 同一份内容出现两次只存一个 object:目录快照的成本靠内容寻址压下来。
+// The same content appearing twice stores only one object: content addressing keeps directory snapshot cost down.
 func TestTree_SnapshotDedupsObjects(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -65,7 +64,7 @@ func TestTree_SnapshotDedupsObjects(t *testing.T) {
 	}
 }
 
-// /usr 下有基线:只存引用,零字节 object。存全文既浪费又与镜像内容重复。
+// Paths under /usr use a baseline: only a reference, zero-byte objects. Storing full content is both wasteful and duplicates the image.
 func TestTree_UsesBaselineForUsr(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -93,7 +92,7 @@ func TestTree_UsesBaselineForUsr(t *testing.T) {
 	}
 }
 
-// manifest 是落盘契约:重读必须得到同一条目信息(write 内容与 symlink 目标)。
+// manifest is the on-disk contract: re-reading must yield the same entry info (write content and symlink target).
 func TestTree_ManifestRoundTrip(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -109,7 +108,7 @@ func TestTree_ManifestRoundTrip(t *testing.T) {
 		t.Fatalf("CreateSnapshotSet: %v", err)
 	}
 
-	// 原始字节也读一遍,确认是 JSON 且字段名按 spec 落盘。
+	// Read raw bytes too to confirm it is JSON and field names match the spec.
 	raw, err := os.ReadFile(filepath.Join(snap, "manifest.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +143,7 @@ func TestTree_ManifestRoundTrip(t *testing.T) {
 	}
 }
 
-// 还原要逐字:内容、mode、uid/gid、软链目标字符串都回原样。
+// Restore must be verbatim: content, mode, uid/gid, and symlink target string all return exactly.
 func TestTree_RestoreExact(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -172,7 +171,7 @@ func TestTree_RestoreExact(t *testing.T) {
 		t.Fatalf("CreateSnapshotSet: %v", err)
 	}
 
-	// 模拟 apply 把两处都改坏。
+	// Simulate apply corrupting both.
 	writeFile(t, f, "broken", 0o600)
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -219,7 +218,7 @@ func TestTree_RestoreExact(t *testing.T) {
 	}
 }
 
-// 别人在 apply 之后又改过:拒绝自动还原,不覆盖新改动。
+// Someone else changed the path after apply: refuse automatic restore, do not overwrite the new change.
 func TestTree_RestoreRefusesOnConflict(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -234,7 +233,7 @@ func TestTree_RestoreRefusesOnConflict(t *testing.T) {
 	if err := b.RecordPostState(snap, []string{f}); err != nil {
 		t.Fatalf("RecordPostState: %v", err)
 	}
-	// apply 之后别人又写了一次。
+	// Someone else wrote again after apply.
 	writeFile(t, f, "v3-someone-else", 0o644)
 
 	err := b.RestoreSet(snap, []string{f})
@@ -250,7 +249,7 @@ func TestTree_RestoreRefusesOnConflict(t *testing.T) {
 	}
 }
 
-// 快照时不存在、apply 时新建的文件,还原要删掉它。
+// Files created by apply that did not exist at snapshot time must be removed on restore.
 func TestTree_RestoreRemovesFileCreatedAfterSnapshot(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -272,7 +271,7 @@ func TestTree_RestoreRemovesFileCreatedAfterSnapshot(t *testing.T) {
 	}
 }
 
-// 快照源是目录:拒绝。目录会把无关文件卷进还原范围。
+// Snapshot source is a directory: reject. A directory would drag unrelated files into restore scope.
 func TestTree_SnapshotRefusesDirectory(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -286,7 +285,7 @@ func TestTree_SnapshotRefusesDirectory(t *testing.T) {
 	}
 }
 
-// 还原时请求了一个 manifest 里没有的路径:拒绝,不猜。
+// Restore requested a path absent from manifest: reject, no guessing.
 func TestTree_RestoreRefusesUnknownPath(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -301,7 +300,7 @@ func TestTree_RestoreRefusesUnknownPath(t *testing.T) {
 	}
 }
 
-// post 没记录(进程崩溃 / 旧快照)时仍可还原,但不做冲突检测。
+// With no post recorded (process crash / old snapshot), restore still works but skips conflict detection.
 func TestTree_RestoreWithoutPostSkipsConflictCheck(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -321,7 +320,7 @@ func TestTree_RestoreWithoutPostSkipsConflictCheck(t *testing.T) {
 	}
 }
 
-// GC 不能删掉仍被保留 manifest 引用的 object;没人引用的孤儿 object 才删。
+// GC must not delete objects still referenced by retained manifests; only unreferenced orphans are deleted.
 func TestTree_GCKeepsReferencedObjects(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -338,7 +337,7 @@ func TestTree_GCKeepsReferencedObjects(t *testing.T) {
 	if err := b.CreateSnapshotSet([]string{cur}, curSnap); err != nil {
 		t.Fatalf("CreateSnapshotSet(cur): %v", err)
 	}
-	// 孤儿 object:不在任何 manifest 里。
+	// Orphan object: not in any manifest.
 	orphanDir := filepath.Join(curSnap, "objects")
 	orphan := filepath.Join(orphanDir, strings.Repeat("0", 64))
 	if err := os.WriteFile(orphan, []byte("stray"), 0o600); err != nil {
@@ -388,7 +387,7 @@ func writeManifest(t *testing.T, snap string, m treeManifest) {
 	}
 }
 
-// 让测试可显式指定 created_at:GC 按时间排序,真实时钟在同毫秒内不可靠。
+// Lets tests set created_at explicitly: GC sorts by time, and the real clock is unreliable within the same millisecond.
 func setCreatedAt(t *testing.T, snap string, at time.Time) {
 	t.Helper()
 	m := readManifest(t, snap)
@@ -396,7 +395,7 @@ func setCreatedAt(t *testing.T, snap string, at time.Time) {
 	writeManifest(t, snap, m)
 }
 
-// 保留最近 N 个快照:第 21 个进来时最旧的那个被删。
+// Keep the latest N snapshots: when the 21st arrives, the oldest is deleted.
 func TestTree_GCKeepsNewestN(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -428,7 +427,7 @@ func TestTree_GCKeepsNewestN(t *testing.T) {
 	}
 }
 
-// 总字节上限:超了就按最旧优先删,直到回到上限内。
+// Total byte limit: when over, delete oldest first until back within limit.
 func TestTree_GCRespectsByteLimit(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -448,7 +447,7 @@ func TestTree_GCRespectsByteLimit(t *testing.T) {
 		dirs = append(dirs, dir)
 	}
 
-	// 上限恰好只装得下最新那份。
+	// Limit fits exactly the newest one.
 	maxBytes := dirSize(dirs[2])
 	if err := b.GC(100, maxBytes); err != nil {
 		t.Fatalf("GC: %v", err)
@@ -463,7 +462,7 @@ func TestTree_GCRespectsByteLimit(t *testing.T) {
 	}
 }
 
-// 创建快照后自动按默认策略触发 GC:第 21 个快照进来后旧的被清掉。
+// Automatic default-policy GC after creating a snapshot: after the 21st arrives, the old one is cleaned.
 func TestTree_CreateSnapshotSetTriggersGC(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()
@@ -479,7 +478,7 @@ func TestTree_CreateSnapshotSetTriggersGC(t *testing.T) {
 		if i == 0 {
 			oldest = dir
 		}
-		// 让 created_at 严格递增:同一毫秒内建立的快照不能靠时钟排序。
+		// Make created_at strictly increasing: snapshots created in the same millisecond cannot be ordered by the clock.
 		setCreatedAt(t, dir, time.Date(2026, 11, 14, 0, 0, i, 0, time.UTC))
 	}
 	if _, err := os.Stat(oldest); !os.IsNotExist(err) {
@@ -487,8 +486,8 @@ func TestTree_CreateSnapshotSetTriggersGC(t *testing.T) {
 	}
 }
 
-// 字节上限是软上限:最新那份快照即便自己就超了上限也要留着 —— 它可能就是
-// 正在执行的这条 intent 的还原点,删掉等于让它裸奔。
+// Byte limit is soft: the newest snapshot stays even if it alone exceeds the limit — it may be the
+// restore point of the intent currently executing, and deleting it would leave it unprotected.
 func TestTree_GCKeepsNewestEvenOverByteLimit(t *testing.T) {
 	dataDir, b := treeFixture(t)
 	root := t.TempDir()

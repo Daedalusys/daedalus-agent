@@ -105,9 +105,9 @@ func (R *RsyncBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 // the snapshot are removed (i.e. partial state changes that
 // the apply step introduced are unwound).
 //
-// 这里不 mkdir -p <targetPath>:Restore 假定目标目录已存在(在事务状态机里
-// 总是如此 —— 回滚触发之前 apply 已经写过 <targetPath>)。若未来有调用方传
-// 了不存在的目标,rsync 会以清楚的错误失败,我们再把它包起来。
+// It does not mkdir -p <targetPath> here: Restore assumes the target directory already exists (always true
+// in the transaction state machine — apply already wrote <targetPath> before rollback is triggered). If a future caller passes
+// a nonexistent target, rsync fails with a clear error which we wrap.
 //
 // Returns an error wrapping the rsync exit status with both
 // paths included for triage.

@@ -13,31 +13,31 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/filespec"
 )
 
-// file.set 的 kind 字符串。上线的是**资源 kind**(objectmodel.Kind 的
-// "file"),不是 core 风险判定表内部的适配器名。
+// kind string for file.set. The shipped value is the **resource kind** (objectmodel.Kind's
+// "file"), not the adapter name inside core's risk table.
 const kindFile = "file"
 
-// fileExecutor 实现 file kind。无状态,可复用。
+// fileExecutor implements the file kind. Stateless and reusable.
 type fileExecutor struct{}
 
-// Apply 把 file intent 落到宿主文件系统上。
+// Apply applies a file intent to the host filesystem.
 //
-// 两种 spec 形态:
+// Two spec shapes:
 //
-//   - 旧形态 {"content"}:target 是单个普通文件。只认普通文件 —— 符号链接
-//     会把读写引到别处,目录不是文件;父目录必须已存在,建目录应是独立
-//     intent。
-//   - 目录形态 {"entries"}:target 是目录根,entries 逐条点名子路径。整批
-//     先校验(spec.Validate),任何一条越界/类型不符都整批拒绝 —— 校验在
-//     写第一条之前完成,才谈得上"失败可整批还原"。
+//   - Legacy shape {"content"}: target is a single regular file. Regular files only — symlinks
+//     redirect reads/writes elsewhere, and directories are not files; the parent directory must already exist, and creating directories should be a separate
+//     intent.
+//   - Directory shape {"entries"}: target is a directory root, and entries name subpaths one by one. The whole batch
+//     is validated first (spec.Validate); any escape or type mismatch rejects the whole batch — validation completes before
+//     writing the first entry, which is what makes "failed batch can be rolled back as a whole" possible.
 func (fileExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentRequest) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("exec: file.set %q cancelled: %w", intent.Target, ctxErr)
 	}
 
 	target := intent.Target
-	// 目标由控制面给定,必须绝对:相对路径相对的是 agent 进程的 CWD,
-	// 那是个不受控的目录。
+	// The target is chosen by the control plane and must be absolute: a relative path resolves against the agent process CWD,
+	// which is an uncontrolled directory.
 	if !filepath.IsAbs(target) {
 		return fmt.Errorf("%w: file.set target %q must be an absolute path", ErrPersistent, target)
 	}
@@ -66,23 +66,23 @@ func (fileExecutor) Apply(ctx context.Context, intent *agentv1.ApplyIntentReques
 				return rerr
 			}
 		default:
-			// filespec.Parse 已经挡过未知 op;真走到这里说明两处规则走偏了,
-			// fail-closed 总比猜一个动作好。
+			// filespec.Parse already blocks unknown ops; reaching here means the two rule sets drifted,
+			// and fail-closed beats guessing an action.
 			return fmt.Errorf("%w: unsupported entry op %q for %q", ErrPersistent, entry.Op, full)
 		}
 	}
 	return nil
 }
 
-// writeRegularFile 用一个 open + write + chmod 完成覆盖,保留原 mode。
+// writeRegularFile overwrites with one open + write + chmod, preserving the original mode.
 func writeRegularFile(target, content string) error {
 	mode, err := targetWriteMode(target)
 	if err != nil {
 		return err
 	}
 
-	// O_NOFOLLOW 让"目标不是符号链接"这个判断与打开是同一个原子动作:
-	// 先 lstat 再 open 的写法在两步之间留了一个可被换链接的窗口。
+	// O_NOFOLLOW makes "target is not a symlink" and opening one atomic action:
+	// lstat then open leaves a window between steps where the link can be swapped.
 	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode)
 	if err != nil {
 		return fmt.Errorf("%w: open %q: %v", ErrPersistent, target, err)
@@ -91,8 +91,8 @@ func writeRegularFile(target, content string) error {
 		f.Close()
 		return fmt.Errorf("%w: write %q: %v", ErrPersistent, target, werr)
 	}
-	// 用 fd 上的 chmod 而不是按路径再来一次:新建时 O_CREATE 的 mode 会
-	// 被 umask 削掉,不补这一步,"新建默认 0644"就是句空话。
+	// Use chmod on the fd instead of another path-based call: O_CREATE mode is masked by umask on creation,
+	// and without this step "default 0644 on create" would be an empty promise.
 	if cerr := f.Chmod(mode); cerr != nil {
 		f.Close()
 		return fmt.Errorf("%w: chmod %q: %v", ErrPersistent, target, cerr)
@@ -103,8 +103,8 @@ func writeRegularFile(target, content string) error {
 	return nil
 }
 
-// repointSymlink 把软链换到新的目标字符串。临时链接 + rename:先删后建
-// 中间有一段"链接不存在"的窗口,读它的进程会看到另一个状态。
+// repointSymlink swaps a symlink to a new target string. Temporary link + rename: delete-then-create
+// leaves a window where the link does not exist, and a reading process sees another state.
 func repointSymlink(link, target string) error {
 	dir := filepath.Dir(link)
 	tmp, err := os.CreateTemp(dir, ".repoint-*")
@@ -113,7 +113,7 @@ func repointSymlink(link, target string) error {
 	}
 	tmpName := tmp.Name()
 	tmp.Close()
-	// CreateTemp 建出来的是普通文件,rename 之前必须让位给链接。
+	// CreateTemp creates a regular file; remove it to make way for the link before rename.
 	if err := os.Remove(tmpName); err != nil {
 		return fmt.Errorf("%w: prepare repoint of %q: %v", ErrPersistent, link, err)
 	}
@@ -127,8 +127,8 @@ func repointSymlink(link, target string) error {
 	return nil
 }
 
-// targetWriteMode 决定往 target 写用什么 mode,并在这里挡住不允许的目标
-// 类型与缺失的父目录。
+// targetWriteMode decides the mode for writing target and rejects disallowed target
+// types and missing parent directories here.
 func targetWriteMode(target string) (os.FileMode, error) {
 	fi, err := os.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {
@@ -151,6 +151,6 @@ func targetWriteMode(target string) (os.FileMode, error) {
 	if !fi.Mode().IsRegular() {
 		return 0, fmt.Errorf("%w: target %q is not a regular file", ErrPersistent, target)
 	}
-	// 覆盖保留原 mode:改内容和改权限是两件事。
+	// Overwrite preserves the original mode: changing content and changing permissions are different things.
 	return fi.Mode().Perm(), nil
 }

@@ -19,7 +19,7 @@
 // The tests follow the same hook-substitution pattern as
 // `btrfs_test.go` — a package-level `runCommand` variable is
 // replaced with a recording fake. Real rsync is exercised only
-// in the Step 7 真机 run.
+// in the real-machine run.
 package rollback
 
 import (

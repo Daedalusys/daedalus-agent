@@ -11,8 +11,8 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/exec"
 )
 
-// fakeExecutor 记录分派是否真的落到它身上;用于验证 Apply 的 kind 查表,
-// 而不是验证任何真实执行语义(那是 package/file/service 各自测试的事)。
+// fakeExecutor records whether dispatch really reached it; used to verify Apply's kind lookup,
+// not any real execution semantics (that belongs to package/file/service tests).
 type fakeExecutor struct {
 	calls      int
 	lastIntent *agentv1.ApplyIntentRequest
@@ -29,7 +29,7 @@ func (f *fakeExecutor) Apply(_ context.Context, intent *agentv1.ApplyIntentReque
 	return f.err
 }
 
-// 计划表外(或拼错)的 kind 必须 fail-closed:不得猜、不得静默成功。
+// Kinds outside the table (or misspelled) must fail closed: no guessing, no silent success.
 func TestApply_UnknownKindIsUnsupported(t *testing.T) {
 	err := exec.Apply(context.Background(), &agentv1.ApplyIntentRequest{Kind: "bogus.set"})
 	if !errors.Is(err, exec.ErrUnsupportedKind) {
@@ -37,7 +37,7 @@ func TestApply_UnknownKindIsUnsupported(t *testing.T) {
 	}
 }
 
-// 命中的 kind 必须原样转发给注册的执行器,且请求对象不被复制/篡改。
+// A matching kind must be forwarded verbatim to the registered executor, and the request must not be copied/mutated.
 func TestApply_DispatchesToRegisteredKind(t *testing.T) {
 	fake := &fakeExecutor{}
 	registerFakeOnce.Do(func() { exec.Register("fake.set", fake) })
@@ -54,7 +54,7 @@ func TestApply_DispatchesToRegisteredKind(t *testing.T) {
 	}
 }
 
-// 空 kind 与未知 kind 同罪:fail-closed。
+// Empty kind is as invalid as unknown kind: fail closed.
 func TestApply_EmptyKindIsUnsupported(t *testing.T) {
 	err := exec.Apply(context.Background(), &agentv1.ApplyIntentRequest{Kind: ""})
 	if !errors.Is(err, exec.ErrUnsupportedKind) {
@@ -62,9 +62,9 @@ func TestApply_EmptyKindIsUnsupported(t *testing.T) {
 	}
 }
 
-// fakeExecutor 之外的第二个 fake:返回**没有哨兵**的裸错误,用来验证
-// 分派边界会把不可分类的执行器错误兜底成不可重试(否则上层的默认分流
-// 会把它当可重试)。
+// A second fake beyond fakeExecutor: returns a bare error **without a sentinel**, to verify
+// the dispatch boundary falls back to non-retryable for unclassified executor errors (otherwise upper-layer default routing
+// would treat it as retryable).
 type unclassifiedExecutor struct{}
 
 func (unclassifiedExecutor) Apply(_ context.Context, _ *agentv1.ApplyIntentRequest) error {

@@ -12,8 +12,8 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// dnf 装完包必须留下可持久引用的回滚句柄:控制面只存这个串,事后靠它发起
-// 回滚。句柄里的 id 必须是**本次**事务,不是同包的历史事务。
+// dnf install must leave a persistently referenceable rollback handle: the control plane only stores this string and starts
+// rollback from it later. The id in the handle must be **this** transaction, not another transaction for the same package.
 func TestPackage_HandleAfterDnfInstall(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	h.historyOut = `[{"id":41,"command_line":"upgrade curl"},{"id":42,"command_line":"install nginx"}]`
@@ -28,10 +28,10 @@ func TestPackage_HandleAfterDnfInstall(t *testing.T) {
 	}
 }
 
-// apt 同理:句柄锚定 /var/log/apt/history.log 里本次事务的 Start-Date。
+// apt likewise: the handle anchors the Start-Date of this transaction in /var/log/apt/history.log.
 //
-// 不能锚历史序号:apt 3.2 之前没有 history 子命令(序号无从取得),而日志
-// 序号会被 logrotate 平移,存下来的旧句柄会指向别的事务。
+// Do not anchor a history sequence number: before apt 3.2 there is no history subcommand (so no sequence number), and log
+// sequence numbers shift under logrotate, so a stored old handle would point to another transaction.
 func TestPackage_HandleAfterAptInstall(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	h := &fakeHost{
@@ -53,8 +53,8 @@ func TestPackage_HandleAfterAptInstall(t *testing.T) {
 	}
 }
 
-// apt 日志已经存在但本次 apply 的包不在窗口内(典型:同名历史事务来自很久
-// 以前):宁可空句柄,也不能把别的事务当成这次的回滚锚点。
+// The apt log exists but this apply's package is outside the window (typical: an old transaction of the same package):
+// prefer an empty handle over treating another transaction as this rollback anchor.
 func TestPackage_HandleAfterAptInstallSkipsOldTransaction(t *testing.T) {
 	old := time.Now().Add(-time.Hour).Truncate(time.Second)
 	h := &fakeHost{
@@ -75,8 +75,8 @@ func TestPackage_HandleAfterAptInstallSkipsOldTransaction(t *testing.T) {
 	}
 }
 
-// aptLogBlock 拼一段 history.log 条目。时间用两个空格分隔日期与时间,与
-// apt 的真实写法一致。
+// aptLogBlock builds one history.log entry. Date and time are separated by two spaces, matching
+// apt's real format.
 func aptLogBlock(start time.Time, cmdline, action string) string {
 	ts := start.Format("2006-01-02  15:04:05")
 	return "\nStart-Date: " + ts + "\n" +
@@ -85,8 +85,8 @@ func aptLogBlock(start time.Time, cmdline, action string) string {
 		"End-Date: " + ts + "\n"
 }
 
-// apply 是 no-op 时不能给句柄:句柄会让控制面事后"回滚"一次从未发生的变更
-// (比如把本来就在跑的 nginx 停掉)。
+// A no-op apply must not give a handle: a handle would make the control plane later "roll back" a change that never happened
+// (for example, stopping nginx that was already running).
 func TestPackage_HandleEmptyWhenNoChange(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{"nginx": true}}
 	h.historyOut = `[{"id":42,"command_line":"install nginx"}]`
@@ -101,8 +101,8 @@ func TestPackage_HandleEmptyWhenNoChange(t *testing.T) {
 	}
 }
 
-// 句柄捕获失败只能让句柄为空,绝不能再把已经落地的 apply 报成失败
-// (否则控制面会重试一个已经生效的变更)。
+// Handle capture failure may only leave the handle empty; it must never report an already-landed apply as failed
+// (otherwise the control plane retries an already-effective change).
 func TestPackage_HandleCaptureFailureStillSucceeds(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	h.historyOut = "error: cannot read history"
@@ -118,8 +118,8 @@ func TestPackage_HandleCaptureFailureStillSucceeds(t *testing.T) {
 	}
 }
 
-// service 的句柄必须带 apply **之前**的状态:apply 之后读到的状态是变更
-// 结果,拿它算反向动词只会原地打转。
+// The service handle must carry the state **before** apply: state read after apply is the changed
+// result, and computing reverse verbs from it would just spin in place.
 func TestService_HandleCapturesPreState(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit) // ActiveState=inactive / UnitFileState=disabled
@@ -147,7 +147,7 @@ func TestService_HandleCapturesPreState(t *testing.T) {
 	}
 }
 
-// service 是 no-op 时不给句柄(理由同 package:回滚会停掉一个我们没启动的服务)。
+// A no-op service must not give a handle (same reason as package: rollback would stop a service we did not start).
 func TestService_HandleEmptyWhenNoChange(t *testing.T) {
 	const unit = "nginx.service"
 	h := newFakeSystemd(unit)
@@ -163,7 +163,7 @@ func TestService_HandleEmptyWhenNoChange(t *testing.T) {
 	}
 }
 
-// file 的回滚点仍是内建 copy,不产句柄。
+// file rollback still uses the built-in copy backend and emits no handle.
 func TestHandle_FileKindHasNoHandle(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "app.conf")
 	intent := &agentv1.ApplyIntentRequest{
@@ -181,8 +181,8 @@ func TestHandle_FileKindHasNoHandle(t *testing.T) {
 	}
 }
 
-// 句柄前缀是控制面与 agent 之间的契约:认识的前缀要能拆出 id,不认识的一律
-// 报错(fail-closed,不猜)。
+// Handle prefixes are a contract between the control plane and the agent: known prefixes must split out an id, and unknown ones
+// always error (fail closed, no guessing).
 func TestHandle_DecodeKnownAndUnknown(t *testing.T) {
 	kind, id, err := decodeHandle(handleDnfHistory + "42")
 	if err != nil {
@@ -203,9 +203,9 @@ func TestHandle_DecodeKnownAndUnknown(t *testing.T) {
 	}
 }
 
-// 样本逐字来自 Debian 13 / apt 3.0.4 真装 hello 之后的
-// /var/log/apt/history.log(`apt history-list` 在该版本是 exit 100,日志是
-// 唯一可用的锚点)。
+// Sample copied verbatim from Debian 13 / apt 3.0.4 after a real hello install,
+// /var/log/apt/history.log (`apt history-list` exits 100 on that version, so the log is
+// the only usable anchor).
 const debian13HelloLog = `
 Start-Date: 2026-11-14  11:28:45
 Commandline: apt-get install -y -qq --no-install-recommends hello
@@ -222,8 +222,8 @@ func mustAptTime(t *testing.T, v string) time.Time {
 	return tm
 }
 
-// apt 的日志条目形状:Start-Date / Commandline / 动作行 / End-Date。包名要剥掉
-// :arch,行尾的 (version, automatic) 是括号内的逗号,不能当包分隔符。
+// apt log entry shape: Start-Date / Commandline / action line / End-Date. Package names must strip
+// :arch; trailing (version, automatic) is a comma inside parentheses and must not split packages.
 func TestParseAptHistoryLog_Debian13Shape(t *testing.T) {
 	entries := ParseAptHistoryLog(debian13HelloLog)
 	if len(entries) != 1 {
@@ -241,8 +241,8 @@ func TestParseAptHistoryLog_Debian13Shape(t *testing.T) {
 	}
 }
 
-// 一行多个包、长行续行(续行以空格开头)、括号内的 ", automatic" 都不是包
-// 分隔符。
+// Multiple packages on one line, long-line continuation (continuation starts with whitespace), and the in-parentheses ", automatic" are not package
+// separators.
 func TestParseAptHistoryLog_MultiPackageAndContinuation(t *testing.T) {
 	const log = `
 Start-Date: 2026-11-14  11:28:45
@@ -269,7 +269,7 @@ End-Date: 2026-11-14  11:30:01
 	}
 }
 
-// 解析不了的 token / 行跳过,不猜:空包名、缺版本的动作行都不该变成包名。
+// Unparsable tokens / lines are skipped, no guessing: empty package names and action lines missing versions must not become package names.
 func TestParseAptHistoryLog_SkipsUnparseablePieces(t *testing.T) {
 	const log = `
 Start-Date: 2026-11-14  11:28:45
@@ -289,7 +289,7 @@ End-Date: 2026-11-14  11:28:45
 	}
 }
 
-// 没有可解析 Start-Date 的块不是锚点:宁可没有条目,也不拿垃圾时间当锚点。
+// A block without a parseable Start-Date is not an anchor: better no entry than a garbage time as anchor.
 func TestParseAptHistoryLog_SkipsEntriesWithoutStartDate(t *testing.T) {
 	const log = `
 Start-Date: not-a-time
@@ -302,8 +302,8 @@ End-Date: also-not-a-time
 	}
 }
 
-// 捕获的窗口语义:Start-Date 不早于 since-5s(秒级取整余量);两条都命中时
-// 取日志里最后一条(刚发生的排在最后)。
+// Capture window semantics: Start-Date no earlier than since-5s (5s slack for second rounding); when both match,
+// take the last one in the log (the most recent is last).
 func TestCaptureAptHandle_TimeWindowAndLatest(t *testing.T) {
 	const log = `
 Start-Date: 2026-11-14  11:20:00
@@ -342,8 +342,8 @@ End-Date: 2026-11-14  11:28:46
 	}
 }
 
-// 日志不存在 / 读不了不是错误(与 dnf 同语义):句柄为空,由控制面按"没有
-// 回滚锚点"处理。
+// Missing / unreadable log is not an error (same semantics as dnf): empty handle, and the control plane treats it as
+// "no rollback anchor".
 func TestCaptureAptHandle_MissingLogIsNotAnError(t *testing.T) {
 	withFakeHost(t, &fakeHost{manager: "apt", aptLogErr: errors.New("no such file")})
 
@@ -356,8 +356,8 @@ func TestCaptureAptHandle_MissingLogIsNotAnError(t *testing.T) {
 	}
 }
 
-// 样本逐字来自 AlmaLinux 9 / dnf 4.14 的 `dnf history list` 与
-// `dnf history info 1`(`dnf history --json` 在该版本是 exit 2)。
+// Sample copied verbatim from AlmaLinux 9 / dnf 4.14's `dnf history list` and
+// `dnf history info 1` (`dnf history --json` exits 2 on that version).
 const (
 	alma9HistoryList = `ID     | Command line             | Date and time    | Action(s)      | Altered
 -------------------------------------------------------------------------------
@@ -395,8 +395,8 @@ func dnfTextFake() *fakeHost {
 	}
 }
 
-// dnf4 不认识 --json:必须退回文本界面(list 取候选 id,info 取 Begin time 与
-// 包清单),否则 Alma 9/10 永远拿不到句柄。
+// dnf4 does not recognize --json: must fall back to the text UI (list for candidate ids, info for Begin time and
+// package list), otherwise Alma 9/10 could never get a handle.
 func TestCaptureDnfHandle_FallsBackToText(t *testing.T) {
 	h := dnfTextFake()
 	withFakeHost(t, h)
@@ -408,7 +408,7 @@ func TestCaptureDnfHandle_FallsBackToText(t *testing.T) {
 	if want := handleDnfHistory + "1"; got != want {
 		t.Fatalf("handle = %q, want %q", got, want)
 	}
-	// 从 id 最大的候选开始:刚发生的变更排在最后。
+	// Start from the candidate with the largest id: the most recent change is last.
 	var infoOrder []string
 	for _, c := range h.calls {
 		if len(c) >= 2 && c[0] == "dnf" && c[1] == "history" && len(c) >= 3 && c[2] == "info" {
@@ -420,8 +420,8 @@ func TestCaptureDnfHandle_FallsBackToText(t *testing.T) {
 	}
 }
 
-// Begin time 早于 since-5s → 不是本次 apply 的事务;两条候选都不匹配时
-// fail-closed 报错(不给空句柄假装"没有锚点")。
+// Begin time earlier than since-5s -> not this apply's transaction; when both candidates mismatch,
+// fail closed with an error (do not return an empty handle pretending "no anchor").
 func TestCaptureDnfHandle_TextBeginTimeTooOld(t *testing.T) {
 	h := dnfTextFake()
 	withFakeHost(t, h)
@@ -432,7 +432,7 @@ func TestCaptureDnfHandle_TextBeginTimeTooOld(t *testing.T) {
 	}
 }
 
-// 包名在命令行与包清单里都不出现 → 不匹配,报错(不拿别的事务凑数)。
+// Package name absent from both command line and package list -> no match, error (do not use another transaction).
 func TestCaptureDnfHandle_TextPackageMissing(t *testing.T) {
 	h := dnfTextFake()
 	withFakeHost(t, h)
@@ -451,8 +451,8 @@ func mustDnfTime(t *testing.T, v string) time.Time {
 	return tm
 }
 
-// Packages Altered 列的是 NEVRA:包名自己可以带 '-',所以从右边剥 arch /
-// release / version。
+// Packages Altered lists NEVRA: the package name itself may contain '-', so strip arch /
+// release / version from the right.
 func TestDnfNevraName(t *testing.T) {
 	cases := map[string]string{
 		"acl-2.4.0-1.el9_8.x86_64":                    "acl",
@@ -471,10 +471,10 @@ func TestDnfNevraName(t *testing.T) {
 	}
 }
 
-// 宿主 locale 会把 dnf/apt 的键名翻成中文(本机实测 "Begin time" → "起始时间"),
-// 而句柄解析按英文字面匹配 —— 不固定 C locale,文本回退在中文宿主机上整条失效。
-// 这里锁住 production runner 的环境构造(继承的 LC_ALL 必须被替换掉,
-// getenv 取第一个匹配项,重复项会让继承值反压)。
+// Host locale translates dnf/apt keys (measured on a local host: "Begin time" became a localized string),
+// while handle parsing matches English literals — without fixing the C locale, the text fallback fails entirely on a non-English host.
+// This pins the production runner's environment construction (inherited LC_ALL must be replaced: getenv
+// returns the first match, and a duplicate would let the inherited value win).
 func TestRunCmdProductionForcesCLocale(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 

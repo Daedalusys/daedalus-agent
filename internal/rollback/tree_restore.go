@@ -17,9 +17,9 @@ import (
 // (manifest coverage, post-apply conflict, baseline roots), so a restore
 // never leaves a half-applied set behind.
 
-// RestoreSet 把一组路径还原成快照时的状态。先做完整校验(manifest 覆盖、
-// post 冲突、基线不可还原),全部通过后才开始写 —— 不允许"还原了一半
-// 才发现后一条还原不了"。
+// RestoreSet restores a set of paths to their snapshot state. It validates everything first (manifest coverage,
+// post conflicts, baseline unrestorable), and only writes after all checks pass — never "restore half
+// before discovering a later entry cannot be restored".
 func (t *TreeBackend) RestoreSet(snapshotDir string, paths []string) error {
 	m, err := loadManifest(snapshotDir)
 	if err != nil {
@@ -64,8 +64,8 @@ func (t *TreeBackend) RestoreSet(snapshotDir string, paths []string) error {
 	return t.executeRestore(snapshotDir, plans)
 }
 
-// Restore 是 Backend 接口的单路径转发。单路径快照的 source 与 target 可能
-// 不同名(接口允许),因此不按路径查 manifest,而是还原唯一那条 entry。
+// Restore is the single-path forwarding method for the Backend interface. A single-path snapshot's source and target may
+// have different names (the interface allows it), so it restores the only entry instead of looking up the manifest by path.
 func (t *TreeBackend) Restore(snapshotPath, targetPath string) error {
 	m, err := loadManifest(snapshotPath)
 	if err != nil {
@@ -77,15 +77,15 @@ func (t *TreeBackend) Restore(snapshotPath, targetPath string) error {
 	return t.executeRestore(snapshotPath, []restorePlan{{entry: m.Entries[0], target: targetPath}})
 }
 
-// restorePlan 是"把哪条记录写到哪个路径"。集合还原时两者相同;单路径转发
-// 允许不同。
+// restorePlan says which record goes to which path. For set restore they are the same; single-path forwarding
+// allows them to differ.
 type restorePlan struct {
 	entry  treeManifestEntry
 	target string
 }
 
-// executeRestore 先软链后文件:还原顺序与写入顺序相反。软链先回来,后续
-// 文件写入经过它时才是快照当时的目录视角。
+// executeRestore restores symlinks before files: reverse of write order. Symlinks return first, so later
+// file writes pass through the snapshot's directory view.
 func (t *TreeBackend) executeRestore(snapshotDir string, plans []restorePlan) error {
 	for _, pl := range plans {
 		if pl.entry.Type == treeTypeSymlink {
@@ -109,8 +109,8 @@ func (t *TreeBackend) executeRestore(snapshotDir string, plans []restorePlan) er
 	return nil
 }
 
-// restoreSymlink 用临时链接 + rename 原子替换:先删后建中间会有一段
-// "链接不存在"的窗口,别的进程正好读它就是另一个状态。
+// restoreSymlink atomically replaces via a temporary link + rename: delete-then-create leaves a window where the
+// link does not exist, and another process reading it would see a different state.
 func restoreSymlink(entry treeManifestEntry, target string) error {
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, ".symlink-*")
@@ -119,7 +119,7 @@ func restoreSymlink(entry treeManifestEntry, target string) error {
 	}
 	tmpName := tmp.Name()
 	tmp.Close()
-	// CreateTemp 建的是普通文件,rename 之前必须让位给链接。
+	// CreateTemp creates a regular file; remove it to make way for the link before rename.
 	if err := os.Remove(tmpName); err != nil {
 		return fmt.Errorf("rollback: clear temp file %q: %w", tmpName, err)
 	}
@@ -136,10 +136,10 @@ func restoreSymlink(entry treeManifestEntry, target string) error {
 	return nil
 }
 
-// restoreFile 写临时文件 + rename 原子替换,再补 mode/属主/xattr/ACL/mtime。
+// restoreFile writes a temp file + rename for atomic replacement, then restores mode/owner/xattr/ACL/mtime.
 //
-// 顺序不能换:chown 会清掉 setuid/setgid,先 chown 再 chmod 才能把原 mode
-// 原样还回去;xattr/ACL 在 rename 之前设好,新文件一露面就是完整状态。
+// Order matters: chown clears setuid/setgid, so chown before chmod to restore the original mode
+// exactly; xattr/ACL are set before rename so the new file appears fully formed.
 func restoreFile(snapshotDir string, entry treeManifestEntry, target string) error {
 	object := filepath.Join(snapshotDir, "objects", entry.SHA256)
 	in, err := os.Open(object)
@@ -196,7 +196,7 @@ func restoreFile(snapshotDir string, entry treeManifestEntry, target string) err
 	return nil
 }
 
-// restoreAbsent 把"快照时不存在"落回去:apply 新建的文件要删掉。
+// restoreAbsent writes back "did not exist at snapshot time": files created by apply must be removed.
 func restoreAbsent(target string) error {
 	fi, err := os.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {

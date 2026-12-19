@@ -10,14 +10,13 @@ import (
 	"testing"
 )
 
-// aptHost / dnfHost 是落点体检用例里的宿主描述。
 var (
 	aptHost = hostManager{name: "apt", bin: "/usr/bin/apt-get"}
 	dnfHost = hostManager{name: "dnf", bin: "/usr/bin/dnf"}
 )
 
-// 已装包走本地清单(dpkg-query -L),绝不联网:升级路径不能因为仓库不可达
-// 就被判成"查不出落点"。
+// Installed packages use the local listing (dpkg-query -L) and never touch the network: the upgrade path must not be
+// judged "cannot determine landing paths" just because the repository is unreachable.
 func TestLandingPaths_AptInstalledUsesLocalList(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{"nginx": true}}
 	h.replies = map[string]fakeReply{
@@ -36,7 +35,7 @@ func TestLandingPaths_AptInstalledUsesLocalList(t *testing.T) {
 	if strings.Join(got.paths, "|") != strings.Join(want, "|") {
 		t.Fatalf("paths = %v, want %v", got.paths, want)
 	}
-	// 已装包绝不许走网络
+	// Installed packages must never go over the network.
 	for _, c := range h.calls {
 		if len(c) > 1 && c[1] == "download" {
 			t.Fatalf("已装包不该下载: %v", c)
@@ -44,8 +43,8 @@ func TestLandingPaths_AptInstalledUsesLocalList(t *testing.T) {
 	}
 }
 
-// 未装包:下载到临时目录再列内容。下载必须经 runCmdInDir 落在临时目录里,
-// 清单必须来自那个 .deb(dpkg-deb -c)。
+// Not installed: download to a temp dir, then list contents. Download must run through runCmdInDir in the temp dir,
+// and the listing must come from that .deb (dpkg-deb -c).
 func TestLandingPaths_AptNotInstalledDownloads(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -86,7 +85,7 @@ func TestLandingPaths_AptNotInstalledDownloads(t *testing.T) {
 	}
 }
 
-// dnf 已装:rpm -ql 本地清单。
+// dnf installed: rpm -ql local listing.
 func TestLandingPaths_DnfInstalledUsesRpmQl(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{"nginx": true}}
 	h.replies = map[string]fakeReply{
@@ -112,7 +111,7 @@ func TestLandingPaths_DnfInstalledUsesRpmQl(t *testing.T) {
 	}
 }
 
-// dnf 未装:dnf download --destdir <tmp> 之后 rpm -qlp <tmp>/*.rpm。
+// dnf not installed: dnf download --destdir <tmp> then rpm -qlp <tmp>/*.rpm.
 func TestLandingPaths_DnfNotInstalledDownloads(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -148,8 +147,8 @@ func TestLandingPaths_DnfNotInstalledDownloads(t *testing.T) {
 	}
 }
 
-// 工具缺失(dnf-plugins-core 没装 → dnf 报 No such command)→ 不报错、skipped
-// 非空:这是宿主环境问题,不该让整个发行版不能装包。
+// Tool missing (dnf-plugins-core absent -> dnf reports No such command) -> no error, skipped
+// non-empty: host environment issue, must not prevent the whole distro from installing packages.
 func TestLandingPaths_ToolMissingSkips(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	h.replies = map[string]fakeReply{
@@ -169,8 +168,8 @@ func TestLandingPaths_ToolMissingSkips(t *testing.T) {
 	}
 }
 
-// 工具在但这次查不到(包不存在)→ 报错(调用方据此拒绝),且不得伪装成
-// "工具缺失"。
+// Tool present but no result this time (package missing) -> error (caller rejects), and must not masquerade
+// as "tool missing".
 func TestLandingPaths_DownloadFailsIsError(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	h.replies = map[string]fakeReply{
@@ -190,7 +189,7 @@ func TestLandingPaths_DownloadFailsIsError(t *testing.T) {
 	}
 }
 
-// 下载目录里没有包文件 / 多于一个包文件 → 查不到(报错)。
+// No package file / more than one package file in the download dir -> cannot determine (error).
 func TestSinglePackageFile_AmbiguousOrMissing(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := singlePackageFile(dir, ".deb"); err == nil {
@@ -210,7 +209,6 @@ func TestSinglePackageFile_AmbiguousOrMissing(t *testing.T) {
 	}
 }
 
-// containsArgPair 报告 argv 里有没有 "--destdir <dir>" 这样的相邻参数对。
 func containsArgPair(args []string, key, val string) bool {
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == key && args[i+1] == val {
@@ -220,8 +218,8 @@ func containsArgPair(args []string, key, val string) bool {
 	return false
 }
 
-// runCmdInDirProduction 必须真的把命令的工作目录钉在 dir 上 —— 这是
-// "下载不许掉在 agent 工作目录里"的唯一保证。
+// runCmdInDirProduction must really pin the command's working directory to dir — the only guarantee that
+// "downloads do not land in the agent working directory".
 func TestRunCmdInDirProduction_RunsInDir(t *testing.T) {
 	if _, err := exec.LookPath("pwd"); err != nil {
 		t.Skip("宿主没有 pwd,跳过")
@@ -238,9 +236,9 @@ func TestRunCmdInDirProduction_RunsInDir(t *testing.T) {
 	}
 }
 
-// dpkg-deb -c 的符号链接行形如 "<路径> -> <目标>":最后一列是**目标**,不是落点。
-// 取最后一列会同时犯两种错 —— 漏判(./boot/x -> ../usr/lib/x 把链接自己的位置丢了)
-// 与误判(./usr/bin/foo -> /boot/vmlinuz 把目标当成落点)。链接自己的位置才是落点。
+// A dpkg-deb -c symlink line looks like "<path> -> <target>": the last column is the **target**, not the landing path.
+// Taking the last column makes both mistakes — a missed hit (./boot/x -> ../usr/lib/x loses the link's own location)
+// and a false rejection (./usr/bin/foo -> /boot/vmlinuz treats the target as the landing path). The link's own location is the landing path.
 func TestNormalizeDebContents_SymlinkUsesOwnPath(t *testing.T) {
 	out := strings.Join([]string{
 		"drwxr-xr-x root/root 0 2024-01-01 00:00 ./",
@@ -266,8 +264,8 @@ func TestNormalizeDebContents_SymlinkUsesOwnPath(t *testing.T) {
 	}
 }
 
-// dpkg-deb -c 的路径列可能含空格(包可以装带空格的文件名)。取列必须从第 6 列
-// 拼到底,不能只取某一列。
+// A path column in dpkg-deb -c may contain spaces (packages can install filenames with spaces). Join from column 6
+// to the end, never take just one column.
 func TestNormalizeDebContents_PathWithSpace(t *testing.T) {
 	out := "-rw-r--r-- root/root 12 2024-01-01 00:00 ./usr/share/doc/my pkg/README\n"
 	got := normalizeDebContents(out)
@@ -276,8 +274,8 @@ func TestNormalizeDebContents_PathWithSpace(t *testing.T) {
 	}
 }
 
-// 要害路径判定:命中 /boot、内核模块、固件、init;普通 unit 文件与
-// 普通路径**不**命中(误报会把常规安装全灭)。
+// Critical path matching: hits /boot, kernel modules, firmware, init; ordinary unit files and
+// ordinary paths do **not** hit (false positives would kill normal installs).
 func TestCriticalLandingHit(t *testing.T) {
 	cases := []struct {
 		name, path string
@@ -291,7 +289,7 @@ func TestCriticalLandingHit(t *testing.T) {
 		{"固件", "/usr/lib/firmware/iwlwifi-9000-pu-b0-jf-b0-46.ucode", true},
 		{"init", "/usr/lib/systemd/systemd", true},
 		{"init(lib)", "/lib/systemd/systemd", true},
-		// 负例:路径分量边界与误报
+		// negative cases: path-component boundary and false positives
 		{"边界-bootleg", "/bootleg/x", false},
 		{"边界-modulesX", "/lib/modulesX/foo", false},
 		{"边界-firmwareX", "/usr/lib/firmwareX/foo", false},
@@ -312,7 +310,7 @@ func TestCriticalLandingHit(t *testing.T) {
 	}
 }
 
-// 多个路径时返回**第一个**命中的(文案与审计要用它)。
+// With multiple paths, return the **first** hit (used by message and audit).
 func TestCriticalLandingHit_ReturnsFirstHit(t *testing.T) {
 	hit, ok := criticalLandingHit([]string{
 		"/usr/sbin/nginx",
@@ -328,7 +326,7 @@ func TestCriticalLandingHit_ReturnsFirstHit(t *testing.T) {
 	}
 }
 
-// 空清单不命中(不是"命中",也不是错误)。
+// Empty list is no hit (not a hit and not an error).
 func TestCriticalLandingHit_EmptyIsNoHit(t *testing.T) {
 	if hit, ok := criticalLandingHit(nil); ok {
 		t.Errorf("hit = %q, ok = true, want 不命中", hit)

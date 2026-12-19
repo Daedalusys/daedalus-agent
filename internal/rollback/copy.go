@@ -9,24 +9,24 @@ import (
 	"syscall"
 )
 
-// absentSuffix 是"快照时源本来不存在"的旁证文件名。单靠一份 .snap 无法
-// 表达这个事实:还原时只能留一份空文件,而空文件和"原本没有这个文件"
-// 是两种不同的宿主状态。
+// absentSuffix is the sidecar filename proving "the source did not exist at snapshot time". A single .snap cannot
+// express that fact: restore would have to leave an empty file, but an empty file and "the file did not exist"
+// are two different host states.
 const absentSuffix = ".absent"
 
-// CopyBackend 是纯 Go 的单文件快照后端。快照就是被改文件的一份副本,
-// 不依赖宿主有没有 btrfs / rsync / lvm —— 那些回答的是"用什么手段还原",
-// 不是"这次变更有没有还原点"。
+// CopyBackend is a pure-Go single-file snapshot backend. A snapshot is a copy of the modified file;
+// it does not depend on whether the host has btrfs / rsync / lvm — those answer "what mechanism restores it",
+// not "does this change have a rollback point".
 //
-// 只支持普通文件:目录会把同目录里无关的文件一起卷进还原范围,符号链接
-// 会把读写都引到别处。两者都明确拒绝,不做部分支持。
+// Regular files only: directories would drag unrelated files in the same directory into the restore scope, and symlinks
+// would redirect reads and writes elsewhere. Both are rejected explicitly, with no partial support.
 type CopyBackend struct{}
 
 var _ Backend = CopyBackend{}
 
-// CreateSnapshot 把 sourcePath 复制成 snapshotPath,并保留 mode / 属主 /
-// mtime。源不存在时写 <snapshotPath>.absent 标记,返回 nil —— "原本就
-// 没有这个文件"同样是可还原的状态。
+// CreateSnapshot copies sourcePath to snapshotPath and preserves mode / owner /
+// mtime. If the source is absent, write a <snapshotPath>.absent marker and return nil — "the file did not exist"
+// is also a restorable state.
 func (CopyBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 	fi, err := os.Lstat(sourcePath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -48,16 +48,16 @@ func (CopyBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 	if err := applyMeta(snapshotPath, fi); err != nil {
 		return fmt.Errorf("rollback: snapshot metadata for %q: %w", snapshotPath, err)
 	}
-	// 同一 intent 重投时源可能又出现了,上一轮的 absent 标记必须清掉:
-	// 两个互相矛盾的物证同时在场,还原时无从判断该信哪个。
+	// On a redelivered intent the source may exist again, so the previous absent marker must be cleared:
+	// two contradictory pieces of evidence would make restore unable to decide which to trust.
 	if err := os.Remove(snapshotPath + absentSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("rollback: clear stale absent marker %q: %w", snapshotPath+absentSuffix, err)
 	}
 	return nil
 }
 
-// Restore 把快照还原到 targetPath。存在 absent 标记时删除 targetPath
-// (存在才删),否则把快照内容拷回去并恢复 mode / 属主 / mtime。
+// Restore restores the snapshot to targetPath. If an absent marker exists, delete targetPath
+// (only if present); otherwise copy the snapshot contents back and restore mode / owner / mtime.
 func (CopyBackend) Restore(snapshotPath, targetPath string) error {
 	marker := snapshotPath + absentSuffix
 	if _, err := os.Lstat(marker); err == nil {
@@ -80,8 +80,8 @@ func (CopyBackend) Restore(snapshotPath, targetPath string) error {
 		return fmt.Errorf("rollback: snapshot %q is not a regular file; refusing", snapshotPath)
 	}
 
-	// 快照与还原之间的时间窗足够把目标换成符号链接;O_TRUNC 会顺着链接
-	// 写到别处的文件上,所以按 lstat 判类型,不给穿透的机会。
+	// The window between snapshot and restore is long enough to swap the target for a symlink; O_TRUNC would follow
+	// the link and write elsewhere, so check type with lstat and leave no chance to traverse.
 	if tfi, terr := os.Lstat(targetPath); terr == nil {
 		if !tfi.Mode().IsRegular() {
 			return fmt.Errorf("rollback: restore target %q is not a regular file; refusing", targetPath)
@@ -99,8 +99,8 @@ func (CopyBackend) Restore(snapshotPath, targetPath string) error {
 	return nil
 }
 
-// markAbsent 记录"源本来不存在"。顺手删掉同名的旧 .snap:留着它会让
-// 之后的 Restore 看到两个互斥的物证。
+// markAbsent records that "the source did not exist". Also delete any old .snap with the same name: keeping it would
+// make a later Restore see two mutually exclusive pieces of evidence.
 func markAbsent(sourcePath, snapshotPath string) error {
 	if err := os.MkdirAll(filepath.Dir(snapshotPath), 0o700); err != nil {
 		return fmt.Errorf("rollback: create snapshot dir for %q: %w", snapshotPath, err)
@@ -108,19 +108,19 @@ func markAbsent(sourcePath, snapshotPath string) error {
 	if err := os.Remove(snapshotPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("rollback: drop stale snapshot %q: %w", snapshotPath, err)
 	}
-	// 把源路径写进标记:运维看到孤儿标记时能立刻知道它对应哪个文件。
+	// Write the source path into the marker so operators seeing an orphan marker immediately know which file it refers to.
 	if err := os.WriteFile(snapshotPath+absentSuffix, []byte(sourcePath+"\n"), 0o600); err != nil {
 		return fmt.Errorf("rollback: write absent marker %q: %w", snapshotPath+absentSuffix, err)
 	}
 	return nil
 }
 
-// copyFile 用一次 open + io.Copy 复制内容,不 shell out 到 cp / rsync。
-// 目标先以 0600 建出来,再由 applyMeta 把真实 mode 还回去 —— 中间不存在
-// 一个"宽权限裸奔"的窗口。
+// copyFile copies contents with one open + io.Copy, without shelling out to cp / rsync.
+// The destination is created 0600 first, then applyMeta restores the real mode — so there is no intermediate window
+// with overly broad permissions.
 //
-// O_NOFOLLOW:目标路径若在检查之后被换成符号链接,O_TRUNC 会顺着链接写
-// 到别处。把"不是链接"这个判断交给 open 本身,不留时间窗。
+// O_NOFOLLOW: if the destination path is swapped for a symlink after the check, O_TRUNC would follow the link
+// elsewhere. Let open itself enforce "not a link", leaving no time-of-check window.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -139,11 +139,11 @@ func copyFile(src, dst string) error {
 	return out.Close()
 }
 
-// applyMeta 把 fi 的属主 / mode / mtime 还原到 dst 上。
+// applyMeta restores owner / mode / mtime from fi onto dst.
 //
-// 顺序不能换:chown 会清掉 setuid / setgid 位,先 chown 再 chmod 才能把
-// 原 mode 原样还回去。chown 失败必须上抛 —— 非 root 下改不了属主时,
-// 静默跳过会还原出一个"内容对、身份错"的文件,而没人知道。
+// Order matters: chown clears setuid / setgid bits, so chown before chmod to restore
+// the original mode exactly. chown failure must propagate — when non-root cannot change owner,
+// silently skipping would restore a file with the right content but wrong identity, and nobody would know.
 func applyMeta(dst string, fi os.FileInfo) error {
 	uid, gid, ok := ownerOf(fi)
 	if !ok {
@@ -161,8 +161,8 @@ func applyMeta(dst string, fi os.FileInfo) error {
 	return nil
 }
 
-// ownerOf 从 stat 结果里取 uid/gid。取不到就是"无法保证属主",调用方
-// 必须当错误处理,不能当作"无需保留"。
+// ownerOf extracts uid/gid from stat. Failure means "ownership cannot be guaranteed", and callers
+// must treat it as an error, not as "no need to preserve".
 func ownerOf(fi os.FileInfo) (int, int, bool) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {

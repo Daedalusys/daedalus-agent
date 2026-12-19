@@ -22,7 +22,7 @@
 //	calls in a small sudo helper or setcap binary so the
 //	production daemon can drop to a non-root user is out of
 //	scope for P0.5 (tracked in followup). The Rust + Go
-//	backends are exercised by the Step 7 真机 run, which runs
+//	backends are exercised by the real-machine run, which runs
 //	as root in a private container.
 //
 // Restoration semantics:
@@ -57,14 +57,13 @@ var execCommand = exec.Command
 // without rewriting the backend.
 func newCmd(name string, args ...string) *exec.Cmd {
 	c := execCommand(name, args...)
-	// 计划期解析的是英文键(apt history-info 的 "Start time" 等);宿主 locale
-	// 会把这些键翻掉,固定 C locale 才能解析。继承的 LC_ALL 要删掉:getenv
-	// 取第一个匹配项,重复项会让继承值反压。
+	// Plan parsing depends on English keys (apt history-info's "Start time", etc.); host locale
+	// would translate them, so fix the C locale to parse. Inherited LC_ALL must be removed: getenv
+	// takes the first match, and a duplicate would let the inherited value win.
 	c.Env = forceCLocale(os.Environ())
 	return c
 }
 
-// forceCLocale 返回去掉继承 LC_ALL 后再追加 LC_ALL=C 的环境。
 func forceCLocale(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {

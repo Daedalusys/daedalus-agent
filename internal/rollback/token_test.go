@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// 正常路径:签发的 token 能验过,而且不早不晚。
+// Happy path: an issued token verifies, and the expiry boundary is exact.
 func TestToken_IssueVerify(t *testing.T) {
 	m := NewTokenManager([]byte("test-key-0123456789"))
 	now := time.Unix(1_700_000_000, 0)
@@ -23,7 +23,7 @@ func TestToken_IssueVerify(t *testing.T) {
 	}
 }
 
-// TTL 15 分钟:过期必须拒绝,而且拒绝原因要能分辨(控制面靠它写审计)。
+// TTL is 15 minutes: expiry must be rejected, and the reason must distinguish it (the control plane writes audit from it).
 func TestToken_RejectsExpired(t *testing.T) {
 	m := NewTokenManager([]byte("test-key-0123456789"))
 	now := time.Unix(1_700_000_000, 0)
@@ -37,7 +37,7 @@ func TestToken_RejectsExpired(t *testing.T) {
 	}
 }
 
-// token 绑定 plan_hash:admin 改过的计划不能拿旧 token 执行。
+// A token binds plan_hash: an admin-modified plan cannot execute with the old token.
 func TestToken_RejectsWrongPlanHash(t *testing.T) {
 	m := NewTokenManager([]byte("test-key-0123456789"))
 	now := time.Unix(1_700_000_000, 0)
@@ -51,7 +51,7 @@ func TestToken_RejectsWrongPlanHash(t *testing.T) {
 	}
 }
 
-// token 也绑定 intent_id:拿 A 的 token 去回滚 B 必须拒绝。
+// A token also binds intent_id: using A's token to roll back B must be rejected.
 func TestToken_RejectsWrongIntent(t *testing.T) {
 	m := NewTokenManager([]byte("test-key-0123456789"))
 	now := time.Unix(1_700_000_000, 0)
@@ -65,7 +65,7 @@ func TestToken_RejectsWrongIntent(t *testing.T) {
 	}
 }
 
-// 单次使用:同一个 token 第二次 APPLY 必须被拒。
+// Single use: the same token on a second APPLY must be rejected.
 func TestToken_SingleUse(t *testing.T) {
 	m := NewTokenManager([]byte("test-key-0123456789"))
 	now := time.Unix(1_700_000_000, 0)
@@ -82,8 +82,8 @@ func TestToken_SingleUse(t *testing.T) {
 	}
 }
 
-// 进程重启后旧 token 失效:新进程(同一把磁盘 key)必须不认上一个进程
-// 签发的 token —— 要求重新 PLAN。
+// Old tokens die after process restart: a new process (same on-disk key) must not recognize tokens issued
+// by the previous process — a fresh PLAN is required.
 func TestToken_InvalidAfterRestart(t *testing.T) {
 	key := []byte("test-key-0123456789")
 	first := NewTokenManager(key)
@@ -94,13 +94,13 @@ func TestToken_InvalidAfterRestart(t *testing.T) {
 		t.Fatalf("Issue: %v", err)
 	}
 
-	second := NewTokenManager(key) // 重启后的新进程
+	second := NewTokenManager(key) // new process after restart
 	if err := second.Verify(tok, "plan-a", "intent-1", now); !errors.Is(err, ErrTokenUnknown) {
 		t.Fatalf("got %v, want ErrTokenUnknown", err)
 	}
 }
 
-// 空 key 是装配错误:宁可签发失败,也不要签出谁也验不了的 token。
+// Empty key is an assembly error: fail issuance instead of signing a token nobody can verify.
 func TestToken_RejectsEmptyKey(t *testing.T) {
 	for _, key := range [][]byte{nil, {}} {
 		m := NewTokenManager(key)

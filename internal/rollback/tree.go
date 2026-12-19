@@ -16,56 +16,56 @@ import (
 	"time"
 )
 
-// 快照 manifest 的磁盘格式版本。字段增删时靠它分辨旧快照能不能读。
+// On-disk format version of the snapshot manifest. It distinguishes whether old snapshots are readable when fields are added or removed.
 const treeManifestVersion = 1
 
-// entry 类型。absent 也是可还原状态:"快照时这里本来没有文件"。
+// Entry types. absent is also a restorable state: "no file existed here at snapshot time".
 const (
 	treeTypeFile    = "file"
 	treeTypeSymlink = "symlink"
 	treeTypeAbsent  = "absent"
 )
 
-// post 状态哈希的前缀。区分"文件内容哈希"与"软链目标哈希",否则一个软链
-// 指向的字符串恰好等于某文件内容时会误判成同一状态。
+// Prefixes for post-state hashes. They distinguish a file-content hash from a symlink-target hash; otherwise a symlink
+// pointing to a string equal to some file's content would be misjudged as the same state.
 const (
 	postFilePrefix    = "file:"
 	postSymlinkPrefix = "symlink:"
 	postAbsent        = "absent"
 )
 
-// defaultBaselineRoots 是有镜像基线的路径前缀。这些路径的内容来自不可变
-// 镜像,agent 侧再存一份全文既浪费又不可信;快照只留引用。
+// defaultBaselineRoots are path prefixes that have an image baseline. Their content comes from the immutable
+// image; storing a second full copy on the agent side is both wasteful and less trustworthy, so snapshots keep only a reference.
 var defaultBaselineRoots = []string{"/usr"}
 
-// 默认保留策略(设计 D8):最近 20 个 intent 的快照,总量不超过 512 MiB。
-// 顺序不能反:先按个数删,再按字节删,否则大快照会把保留名额挤掉。
+// Default retention policy: snapshots of the latest 20 intents, total no more than 512 MiB.
+// Order matters: delete by count first, then by bytes, otherwise a large snapshot would squeeze out retention slots.
 const (
 	defaultKeepSnapshotSets = 20
 	defaultSnapshotMaxBytes = 512 << 20
 )
 
-// TreeBackend 是目录级快照后端:内容寻址存对象,manifest 记录每个点名路径
-// 的类型与元数据,还原按 manifest 逐条写回。
+// TreeBackend is the directory-level snapshot backend: content-addressed objects, a manifest recording the
+// type and metadata of each named path, and restore writes them back entry by entry.
 //
-// 与 CopyBackend 的分工:单文件 intent 仍走 copy;只有当一次 intent 点名了
-// 一组子路径时才走这里,因为只有集合语义才能判断"这一批是不是都还原成功"。
+// Division of labor with CopyBackend: single-file intents still use copy; only when one intent names a
+// set of subpaths does it use this backend, because only set semantics can tell whether "this batch all restored successfully".
 type TreeBackend struct {
 	dataDir string
 
-	// baselineRoots 可被测试替换;生产前缀见 defaultBaselineRoots。
+	// baselineRoots is replaceable in tests; production prefixes are in defaultBaselineRoots.
 	baselineRoots []string
 
-	// keepSets / maxBytes 是建完快照后自动 GC 的策略。留成字段而不是
-	// 直接写死常量:测试要能构造"保留 1 个"的场景。
+	// keepSets / maxBytes configure automatic GC after creating a snapshot. They are fields rather than
+	// hardcoded constants so tests can construct a "keep 1" scenario.
 	keepSets int
 	maxBytes int64
 }
 
 var _ Backend = (*TreeBackend)(nil)
 
-// NewTreeBackend 构造目录级快照后端。dataDir 是 agent 的数据目录,GC 靠它
-// 找到快照集合;快照目录本身由调用方按 intent 命名后传入。
+// NewTreeBackend constructs the directory-level snapshot backend. dataDir is the agent's data directory, which GC uses
+// to find snapshot sets; the snapshot directory itself is named per intent by the caller and passed in.
 func NewTreeBackend(dataDir string) *TreeBackend {
 	return &TreeBackend{
 		dataDir:       dataDir,
@@ -75,15 +75,15 @@ func NewTreeBackend(dataDir string) *TreeBackend {
 	}
 }
 
-// baselineRef 是一次"这条路径的内容由镜像基线提供"的记录。commit 为空表示
-// 宿主没有可识别的部署号:引用仍然成立(我们不存全文),但本地还原无从取回。
+// baselineRef records that "this path's content is provided by the image baseline". An empty commit means
+// the host has no identifiable deployment number: the reference still holds (we do not store full content), but local restore cannot retrieve it.
 type baselineRef struct {
 	Commit string `json:"commit"`
 	Path   string `json:"path"`
 }
 
-// treeManifestEntry 是一条被点名路径的快照记录。路径是绝对路径:快照必须
-// 能在不知道 target 的情况下按路径还原,少一层"相对谁"的推理。
+// treeManifestEntry is the snapshot record for one named path. Paths are absolute: a snapshot must
+// be restorable by path without knowing the target, avoiding one layer of "relative to what" reasoning.
 type treeManifestEntry struct {
 	Path          string            `json:"path"`
 	Type          string            `json:"type"`
@@ -97,13 +97,13 @@ type treeManifestEntry struct {
 	MTime         string            `json:"mtime,omitempty"`
 	Xattrs        map[string]string `json:"xattrs,omitempty"`
 	ACL           string            `json:"acl,omitempty"`
-	// Uncaptured 记录没能抓到的元数据(xattr/ACL 工具缺失)。还原时按它
-	// 告警,而不是假装已经还原。
+	// Uncaptured records metadata that could not be captured (missing xattr/ACL tools). Restore warns
+	// from it instead of pretending it was restored.
 	Uncaptured []string `json:"uncaptured,omitempty"`
 }
 
-// treeManifest 是 <snapshotDir>/manifest.json 的形状。post 是 apply 成功后
-// 每条路径的新状态哈希,用于还原前的冲突检测。
+// treeManifest is the shape of <snapshotDir>/manifest.json. post holds the new state hash of each
+// path after a successful apply, used for conflict detection before restore.
 type treeManifest struct {
 	Version   int                 `json:"version"`
 	IntentID  string              `json:"intent_id"`
@@ -113,10 +113,10 @@ type treeManifest struct {
 	Post      map[string]string   `json:"post"`
 }
 
-// CreateSnapshotSet 在写任何文件之前,把 paths 的当前状态存成一份快照集。
+// CreateSnapshotSet stores the current state of paths as a snapshot set before writing any files.
 //
-// 先逐条抓取、全部成功才落 manifest:半截快照比没有快照更危险 —— 还原时
-// 会以为没抓到的那几条"原本不存在"。
+// Capture every entry first and write the manifest only if all succeed: a partial snapshot is more dangerous than none — restore
+// would think the uncaptured entries "did not exist originally".
 func (t *TreeBackend) CreateSnapshotSet(paths []string, snapshotDir string) error {
 	if t.dataDir == "" {
 		return errors.New("rollback: tree backend has no data dir; refusing to write snapshots")
@@ -150,16 +150,16 @@ func (t *TreeBackend) CreateSnapshotSet(paths []string, snapshotDir string) erro
 	if err := saveManifest(snapshotDir, m); err != nil {
 		return err
 	}
-	// 新快照落好之后顺手 GC。失败只记日志:这次 intent 的快照已经可用,
-	// 清理不掉旧快照不该让本次 intent 失败。
+	// Run GC after the new snapshot is in place. Log failures only: this intent's snapshot is already usable,
+	// and failing to clean old snapshots must not fail the intent.
 	if err := t.GC(t.keepSets, t.maxBytes); err != nil {
 		log.Printf("agent: rollback GC after snapshot %q failed: %v", snapshotDir, err)
 	}
 	return nil
 }
 
-// captureEntry 抓一条路径的写前状态。软链只存目标字符串(不跟随);普通
-// 文件在基线路径下只存引用,否则存内容对象。
+// captureEntry captures the pre-write state of one path. Symlinks store only the target string (no follow); regular
+// files under baseline roots store only a reference, otherwise a content object.
 func (t *TreeBackend) captureEntry(path, objectDir string) (treeManifestEntry, error) {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -215,7 +215,6 @@ func (t *TreeBackend) captureEntry(path, objectDir string) (treeManifestEntry, e
 	return entry, nil
 }
 
-// hasBaseline 报告路径是否落在有镜像基线的区域内。
 func (t *TreeBackend) hasBaseline(path string) bool {
 	clean := filepath.Clean(path)
 	for _, root := range t.baselineRoots {
@@ -227,8 +226,8 @@ func (t *TreeBackend) hasBaseline(path string) bool {
 	return false
 }
 
-// storeObject 按 sha256 存一份内容,同内容只存一份。先写临时文件再 rename:
-// 半截对象会让之后的还原读到一个"内容对不上哈希"的文件。
+// storeObject stores one content by sha256, deduplicating identical content. Write a temp file then rename:
+// a partial object would make a later restore read a file whose content does not match its hash.
 func storeObject(path, objectDir string) (string, int64, error) {
 	in, err := os.Open(path)
 	if err != nil {
@@ -255,7 +254,7 @@ func storeObject(path, objectDir string) (string, int64, error) {
 	sum := hex.EncodeToString(hasher.Sum(nil))
 	final := filepath.Join(objectDir, sum)
 	if _, err := os.Stat(final); err == nil {
-		// 已有同内容对象:临时文件只是多读了一遍,丢掉即可。
+		// Identical content object already exists: the temp file was just an extra read; discard it.
 		os.Remove(tmpName)
 		return sum, size, nil
 	}
@@ -266,10 +265,10 @@ func storeObject(path, objectDir string) (string, int64, error) {
 	return sum, size, nil
 }
 
-// RecordPostState 把 apply 之后每条路径的状态哈希写进 manifest.post。
+// RecordPostState writes the post-apply state hash of each path into manifest.post.
 //
-// 这是冲突检测的唯一依据:还原时当前状态与 post 不一致,说明有别的东西
-// 在 apply 之后动过这条路径,自动还原会把别人的新改动一起抹掉。
+// This is the sole basis for conflict detection: if current state differs from post at restore time, something else
+// touched the path after apply, and automatic restore would wipe out that newer change.
 func (t *TreeBackend) RecordPostState(snapshotDir string, paths []string) error {
 	m, err := loadManifest(snapshotDir)
 	if err != nil {
@@ -295,13 +294,13 @@ func (t *TreeBackend) RecordPostState(snapshotDir string, paths []string) error 
 	return saveManifest(snapshotDir, m)
 }
 
-// CreateSnapshot 是 Backend 接口的单路径转发:manifest 里只留一条 entry。
+// CreateSnapshot is the single-path forwarding method for the Backend interface: the manifest keeps one entry.
 func (t *TreeBackend) CreateSnapshot(sourcePath, snapshotPath string) error {
 	return t.CreateSnapshotSet([]string{sourcePath}, snapshotPath)
 }
 
-// stateHash 把一条路径的当前状态压成一个可比较的字符串。冲突检测只关心
-// "和 apply 之后一样吗",不关心具体内容。
+// stateHash compresses a path's current state into a comparable string. Conflict detection only cares whether
+// "it matches post-apply", not the exact content.
 func stateHash(path string) (string, error) {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -333,8 +332,8 @@ func stateHash(path string) (string, error) {
 	return postFilePrefix + hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-// commonAncestor 给 manifest.target 一个可读的"这批路径的根"。它只供人
-// 审阅,还原一律按每条 entry 的绝对路径走。
+// commonAncestor gives manifest.target a readable "root of this batch of paths". It is only for human
+// review; restore always uses each entry's absolute path.
 func commonAncestor(paths []string) string {
 	if len(paths) == 0 {
 		return ""
@@ -373,8 +372,8 @@ func loadManifest(snapshotDir string) (treeManifest, error) {
 	return m, nil
 }
 
-// saveManifest 原子落盘:manifest 是这份快照唯一的索引,写坏了整份快照都
-// 读不出来。
+// saveManifest writes atomically: the manifest is the snapshot's only index, and a corrupted write would make the whole snapshot
+// unreadable.
 func saveManifest(snapshotDir string, m treeManifest) error {
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -412,8 +411,8 @@ func parseMode(s string) (os.FileMode, error) {
 	return os.FileMode(v), nil
 }
 
-// captureExtras 抓 xattr 与 ACL。工具缺失或执行失败都记成"未捕获",并由
-// 调用方在还原时告警 —— 抓不到不等于没有,更不等于已还原。
+// captureExtras captures xattr and ACL. Missing tools or failed execution are recorded as "uncaptured", and the
+// caller warns at restore time — failure to capture does not mean absence, much less restoration.
 func captureExtras(path string) (map[string]string, string, []string) {
 	var uncaptured []string
 	xattrs, ok := captureXattrs(path)
@@ -427,7 +426,7 @@ func captureExtras(path string) (map[string]string, string, []string) {
 	return xattrs, acl, uncaptured
 }
 
-// captureXattrs 用 -e base64 让二进制值也能原样往返(setfattr 认 0s 前缀)。
+// captureXattrs uses -e base64 so binary values round-trip verbatim (setfattr recognizes the 0s prefix).
 func captureXattrs(path string) (map[string]string, bool) {
 	if _, err := exec.LookPath("getfattr"); err != nil {
 		return nil, false

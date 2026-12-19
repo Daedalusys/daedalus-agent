@@ -79,7 +79,7 @@ func TestFileExecutor_RejectsMissingParent(t *testing.T) {
 	}
 }
 
-// 符号链接不是普通文件:顺着它写会改到链接指向的别处,agent 不做这件事。
+// A symlink is not a regular file: writing through it would modify the link target elsewhere, and the agent does not do that.
 func TestFileExecutor_RejectsSymlinkTarget(t *testing.T) {
 	dir := t.TempDir()
 	elsewhere := filepath.Join(dir, "elsewhere.conf")
@@ -105,7 +105,7 @@ func TestFileExecutor_RejectsSymlinkTarget(t *testing.T) {
 	}
 }
 
-// 相对路径的目标含义不明(相对于 agent 进程的 CWD),拒绝而不是猜。
+// A relative target has unclear meaning (relative to the agent process CWD); reject rather than guess.
 func TestFileExecutor_RejectsRelativeTarget(t *testing.T) {
 	err := fileExecutor{}.Apply(context.Background(), &agentv1.ApplyIntentRequest{
 		Kind: "file", Target: "app.conf", SpecJson: `{"content":"x"}`,
@@ -118,8 +118,8 @@ func TestFileExecutor_RejectsRelativeTarget(t *testing.T) {
 	}
 }
 
-// spec_json 拼错键名时必须拒:把 content 拼成 contents,若被忽略就会写出
-// 一个空文件,而控制面以为内容已经落盘。
+// A misspelled spec_json key must be rejected: changing content to contents, if ignored, would write
+// an empty file while the control plane thinks the content landed.
 func TestFileExecutor_RejectsUnknownSpecKey(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "app.conf")
@@ -137,7 +137,7 @@ func TestFileExecutor_RejectsUnknownSpecKey(t *testing.T) {
 	}
 }
 
-// 一次 intent 改目录里的多个子路径:每条 entry 各自落盘,互不影响。
+// One intent changes multiple subpaths in a directory: each entry is written independently.
 func TestFile_WritesMultipleEntries(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "conf.d"), 0o755); err != nil {
@@ -176,7 +176,7 @@ func TestFile_WritesMultipleEntries(t *testing.T) {
 	}
 }
 
-// repoint 改的是软链本身:目标字符串换掉,链接不动。
+// repoint changes the symlink itself: the target string is replaced, the link is not moved.
 func TestFile_RepointsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	link := filepath.Join(dir, "current")
@@ -198,7 +198,7 @@ func TestFile_RepointsSymlink(t *testing.T) {
 	}
 }
 
-// 原本没有的链接可以新建。
+// A link that did not exist can be newly created.
 func TestFile_RepointCreatesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	spec := `{"entries":[{"path":"current","op":"repoint","symlink_target":"../releases/1"}]}`
@@ -216,7 +216,7 @@ func TestFile_RepointCreatesSymlink(t *testing.T) {
 	}
 }
 
-// 越界路径不会被写出去,而且错误要说明是越界(不是别的原因碰巧失败)。
+// Escaping paths are never written, and the error must say it is an escape (not some other coincidental failure).
 func TestFile_RejectsEscape(t *testing.T) {
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "target")
@@ -241,7 +241,7 @@ func TestFile_RejectsEscape(t *testing.T) {
 	}
 }
 
-// 旧 spec 的行为逐字不变:单个文件、保留原 mode、目录目标仍拒绝。
+// Legacy spec behavior is unchanged verbatim: single file, preserve original mode, directory target still rejected.
 func TestFile_LegacyContentUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "app.conf")

@@ -12,7 +12,7 @@
 // `runCommand` variable is replaced with a recording fake so
 // assertions cover both exit-code handling and the exact
 // command-line arguments. The tests are hermetic — real btrfs
-// is exercised only in the Step 7 真机 run, not here.
+// is exercised only in the real-machine run, not here.
 package rollback
 
 import (

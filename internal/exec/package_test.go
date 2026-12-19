@@ -11,60 +11,57 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// fakeHost 模拟一台装了 apt-get 或 dnf 的宿主。它替换 runCmd 缝:
-// 查询类命令(dpkg-query / rpm)回报 installed 里的状态,变更类命令
-// (apt-get / dnf)记录 argv 并在成功时翻转状态。
+// fakeHost simulates a host with apt-get or dnf installed. It replaces the runCmd seam:
+// query commands (dpkg-query / rpm) report the state in installed, change commands
+// (apt-get / dnf) record argv and flip state on success.
 //
-// verbOut / verbErr 让测试注入管理器输出与退出错误,用来驱动错误分类;
-// replies 按完整 argv 命中,给需要多条不同回包的历史查询用
-// (dnf history list / info 的形状不同)。
+// verbOut / verbErr let tests inject manager output and exit errors to drive error classification;
+// replies matches exact argv for historical queries that need multiple distinct replies
+// (dnf history list / info have different shapes).
 type fakeHost struct {
 	manager   string // "apt" | "dnf"
 	installed map[string]bool
 	calls     [][]string
 	verbOut   string
 	verbErr   error
-	// historyOut / historyErr 是 dnf history --json 的回包;回滚句柄的 id
-	// 就从这里来。
+	// historyOut / historyErr are replies for dnf history --json; the rollback handle id
+	// comes from here.
 	historyOut string
 	historyErr error
-	// replies 按 "name arg1 arg2..." 命中,优先于上面的通用回包。
-	// 命中顺序:完整 argv 精确匹配 → "name arg1" 前缀匹配(用于工作目录
-	// 里带随机临时路径的命令,如 dpkg-deb -c /tmp/xxx/a.deb)→ 通用回包。
+	// replies matches by "name arg1 arg2...", taking precedence over the generic replies above.
+	// Match order: exact full argv -> "name arg1" prefix match (for commands whose working directory
+	// contains a random temp path, e.g. dpkg-deb -c /tmp/xxx/a.deb) -> generic reply.
 	replies map[string]fakeReply
-	// dirCalls 记录经 runCmdInDir 发的命令(带工作目录):落点体检的下载
-	// 必须发生在临时目录里,断言就靠它。
+	// dirCalls records commands sent via runCmdInDir (with working directory): landing-check downloads
+	// must happen in a temp dir, and assertions rely on this.
 	dirCalls []dirCall
-	// lastDownloadPkg 是最近一次模拟下载的包名,供 dpkg-deb -c / rpm -qlp
-	// 的默认回包拼一份无害清单。
+	// lastDownloadPkg is the package name of the most recent simulated download, used by dpkg-deb -c / rpm -qlp
+	// default replies to build a harmless listing.
 	lastDownloadPkg string
-	// aptLog / aptLogErr 是 /var/log/apt/history.log 的内容(apt 句柄的唯一
-	// 锚点来源)。
+	// aptLog / aptLogErr are the contents of /var/log/apt/history.log (the only anchor source for apt handles).
 	aptLog    string
 	aptLogErr error
-	// versions 是已装包的实际版本(dpkg-query / rpm 的版本查询回包)。
-	// 未登记的已装包回一个默认版本,让"未声明版本"的旧用例不必改写。
+	// versions holds installed packages' actual versions (replies for dpkg-query / rpm version queries).
+	// Unregistered installed packages get a default version so old "no declared version" cases need not be rewritten.
 	versions map[string]string
-	// versionOut / versionErr 让测试注入"版本查询本身失败"。
+	// versionOut / versionErr let tests inject "version query itself failed".
 	versionOut string
 	versionErr error
 }
 
-// fakeReply 是一条按 argv 命中的回包。
 type fakeReply struct {
 	out string
 	err error
 }
 
-// dirCall 是一条经 runCmdInDir 发出的命令。
 type dirCall struct {
 	dir  string
 	name string
 	args []string
 }
 
-// reply 按 argv 找一条回包:先精确命中完整 argv,再退到"命令名 + 首个参数"
-// (下载/装包命令的参数里可能带随机临时路径,测试无法预先拼出完整 argv)。
+// reply finds a reply by argv: exact full argv first, then "command name + first argument"
+// (download/install commands may carry a random temp path, so tests cannot build full argv in advance).
 func (h *fakeHost) reply(name string, args []string) (fakeReply, bool) {
 	if r, ok := h.replies[strings.TrimSpace(name+" "+strings.Join(args, " "))]; ok {
 		return r, true
@@ -86,8 +83,8 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) (string, 
 	if len(args) > 0 {
 		last = args[len(args)-1]
 	}
-	// 落点体检的清单类查询:默认回一份无害清单(/usr/sbin/<name>),免得
-	// 每个既有用例都要写一条 replies。要害路径的判断由新用例用 replies 覆盖。
+	// Listing queries from the landing check: default to a harmless listing (/usr/sbin/<name>), so
+	// every existing test need not add a replies entry. Critical-path cases override via replies.
 	switch {
 	case name == "dpkg-query" && len(args) == 2 && args[0] == "-L":
 		return "./\n/usr/sbin/" + last + "\n", nil
@@ -99,8 +96,8 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) (string, 
 	case name == "rpm" && len(args) == 2 && args[0] == "-qlp":
 		return "/usr/sbin/" + h.downloadedPkg() + "\n", nil
 	}
-	// 版本查询(dpkg-query -f=${Version} / rpm --qf)与"是否已装"的查询
-	// 走不同的 argv,必须分开回包:否则实际版本会被回成状态串。
+	// Version queries (dpkg-query -f=${Version} / rpm --qf) and "is it installed" queries
+	// use different argv and must get separate replies; otherwise the actual version would be returned as a status string.
 	if isVersionArgv(name, args) {
 		if h.versionErr != nil {
 			return h.versionOut, h.versionErr
@@ -125,7 +122,7 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) (string, 
 		}
 		return "package " + last + " is not installed", errors.New("exit status 1")
 	case "dnf", "apt":
-		// 历史查询(dnf history --json 及其文本回退):只读,不改状态。
+		// History queries (dnf history --json and its text fallback): read-only, do not change state.
 		return h.historyOut, h.historyErr
 	case "/usr/bin/apt-get", "/usr/bin/dnf":
 		verb := ""
@@ -135,9 +132,9 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) (string, 
 				break
 			}
 		}
-		// verbOut / verbErr 描述的是**变更**动词的失败(装/升/卸)。download
-		// 是落点体检自己的只读动作,不该被"安装失败"的注入连坐 —— 否则
-		// 既有用例测的就不再是变更失败,而是落点体检失败。
+		// verbOut / verbErr describe failures of the **change** verb (install/upgrade/remove). download
+		// is the landing check's own read-only action and must not be affected by the "install failed" injection — otherwise
+		// existing tests would no longer test a change failure but a landing-check failure.
 		if verb == "download" {
 			return "", nil
 		}
@@ -155,7 +152,6 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) (string, 
 	return "", errors.New("fakeHost: unexpected command " + name)
 }
 
-// managerBin 返回该宿主的包管理器绝对路径。
 func (h *fakeHost) managerBin() string {
 	if h.manager == "apt" {
 		return "/usr/bin/apt-get"
@@ -163,8 +159,8 @@ func (h *fakeHost) managerBin() string {
 	return "/usr/bin/dnf"
 }
 
-// downloadedPkg 返回最近一次模拟下载的包名;没发生过下载时给一个固定的
-// 无害名字(清单本身是不是要害由用例决定,这里只要不命中要害)。
+// downloadedPkg returns the package name of the most recent simulated download; if no download happened, return a fixed
+// harmless name (the test decides whether the listing hits critical paths; this only needs to avoid them).
 func (h *fakeHost) downloadedPkg() string {
 	if h.lastDownloadPkg != "" {
 		return h.lastDownloadPkg
@@ -172,10 +168,10 @@ func (h *fakeHost) downloadedPkg() string {
 	return "placeholder"
 }
 
-// isVersionArgv 判定一次外部命令是不是"取实际版本"的查询。
+// isVersionArgv decides whether an external command is an "actual version" query.
 //
-// 形状与生产实现一一对应:apt 用 dpkg-query -W -f=${Version},
-// dnf 用 rpm -q --qf %{VERSION}-%{RELEASE}。
+// Shapes correspond one-to-one with production: apt uses dpkg-query -W -f=${Version},
+// dnf uses rpm -q --qf %{VERSION}-%{RELEASE}.
 func isVersionArgv(name string, args []string) bool {
 	switch name {
 	case "dpkg-query":
@@ -186,7 +182,6 @@ func isVersionArgv(name string, args []string) bool {
 	return false
 }
 
-// versionQueryCount 数"取实际版本"的查询次数。
 func (h *fakeHost) versionQueryCount() int {
 	n := 0
 	for _, c := range h.calls {
@@ -197,9 +192,9 @@ func (h *fakeHost) versionQueryCount() int {
 	return n
 }
 
-// lastManagerCall 返回最后一次调用包管理器**变更动词**的 argv。
+// lastManagerCall returns the argv of the last package-manager **change verb** call.
 //
-// 不能用"最后一次调用":句柄捕获会在变更之后追加一次历史查询,那不是变更。
+// Cannot use "the last call": handle capture appends a history query after the change, which is not a change.
 func (h *fakeHost) lastManagerCall() []string {
 	for i := len(h.calls) - 1; i >= 0; i-- {
 		if h.calls[i][0] == h.managerBin() {
@@ -209,8 +204,8 @@ func (h *fakeHost) lastManagerCall() []string {
 	return nil
 }
 
-// withFakeHost 把 runCmd / runCmdInDir / fileExists / readFile 四个缝换成 h,
-// 并在测试结束时还原。不 t.Parallel:它们是包级变量。
+// withFakeHost swaps the four seams runCmd / runCmdInDir / fileExists / readFile to h,
+// and restores them at test end. No t.Parallel: they are package-level variables.
 func withFakeHost(t *testing.T, h *fakeHost) {
 	t.Helper()
 	prevRun, prevRunInDir, prevExists, prevRead := runCmd, runCmdInDir, fileExists, readFile
@@ -222,9 +217,9 @@ func withFakeHost(t *testing.T, h *fakeHost) {
 		if err != nil {
 			return out, err
 		}
-		// 模拟宿主把包下载进工作目录:成功就放一个占位包文件,供后续
-		// dpkg-deb -c / rpm -qlp 列出内容。失败时不落文件 —— 那是
-		// "工具在,但这次查不到"的形状。
+		// Simulate the host downloading a package into the working directory: on success place a placeholder package file for a later
+		// dpkg-deb -c / rpm -qlp to list. On failure place no file — that is the
+		// "tool present, but no result this time" shape.
 		if len(args) > 0 && args[0] == "download" {
 			pkg := args[len(args)-1]
 			h.lastDownloadPkg = pkg
@@ -247,9 +242,9 @@ func withFakeHost(t *testing.T, h *fakeHost) {
 	}
 }
 
-// pkgIntent 造一条 package intent。RiskClass 显式给 LOW:落点体检只对
-// **未被判 high** 的 intent 生效,不给就是 UNSPECIFIED —— 语义含混,而
-// 且会让"高危跳过体检"的用例失去对照。
+// pkgIntent builds a package intent. RiskClass is explicitly LOW: the landing check applies only to
+// intents **not classified high**; omitting it gives UNSPECIFIED — ambiguous semantics, and
+// it would remove the control for the "high-risk skips check" case.
 func pkgIntent(spec, name string) *agentv1.ApplyIntentRequest {
 	return &agentv1.ApplyIntentRequest{
 		IntentId:  "i-1",
@@ -260,7 +255,7 @@ func pkgIntent(spec, name string) *agentv1.ApplyIntentRequest {
 	}
 }
 
-// 装了就要调宿主的包管理器;argv 必须是该管理器的原生装包形态。
+// Installing must call the host package manager; argv must be that manager's native install shape.
 func TestPackage_PresentCallsHostManager(t *testing.T) {
 	cases := []struct {
 		manager string
@@ -285,7 +280,7 @@ func TestPackage_PresentCallsHostManager(t *testing.T) {
 	}
 }
 
-// absent 且已装 → 调管理器卸载。
+// absent + installed -> call manager to remove.
 func TestPackage_AbsentCallsRemove(t *testing.T) {
 	cases := []struct {
 		manager string
@@ -310,7 +305,7 @@ func TestPackage_AbsentCallsRemove(t *testing.T) {
 	}
 }
 
-// 三值( present | absent | latest )之外的值必须拒绝,且不可重试。
+// Values outside the three (present | absent | latest) must be rejected and are non-retryable.
 func TestPackage_UnknownDesiredStateIsPersistent(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -321,7 +316,7 @@ func TestPackage_UnknownDesiredStateIsPersistent(t *testing.T) {
 	}
 }
 
-// 管理器回「无此包」→ 不可重试(重试一百次也不会出现这个包)。
+// Manager replies "no such package" -> non-retryable (retrying 100 times will not make the package appear).
 func TestPackage_MissingPackageIsPersistent(t *testing.T) {
 	cases := []struct {
 		manager string
@@ -343,7 +338,7 @@ func TestPackage_MissingPackageIsPersistent(t *testing.T) {
 	}
 }
 
-// 包管理器锁被占 → 可重试。
+// Package manager lock held -> retryable.
 func TestPackage_LockHeldIsTransient(t *testing.T) {
 	cases := []struct {
 		manager string
@@ -365,7 +360,7 @@ func TestPackage_LockHeldIsTransient(t *testing.T) {
 	}
 }
 
-// 幂等:同 intent 连投两次,第二次观测到已到位即 no-op(不再调管理器变更动词)。
+// Idempotent: same intent sent twice, the second observes already in desired state and no-ops (no more manager change verbs).
 func TestPackage_IsIdempotent(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -378,8 +373,8 @@ func TestPackage_IsIdempotent(t *testing.T) {
 		t.Fatalf("second Apply: unexpected err: %v", err)
 	}
 
-	// 只数**变更**调用:落点体检的 download 不算变更,第二次 apply 也不该再下载
-	// (已装 → 本地清单)。
+	// Count only **change** calls: landing-check download is not a change, and a second apply should not download again
+	// (installed -> local listing).
 	var changes int
 	for _, c := range h.calls {
 		if c[0] == "/usr/bin/apt-get" && mutatingCall(c) {
@@ -391,8 +386,8 @@ func TestPackage_IsIdempotent(t *testing.T) {
 	}
 }
 
-// 未声明 desired_state 时按 present(安装)处理:Plan 层的 package 意图
-// 语义就是"把这个包装上",而 v1 的冻结三值里 present 是其自然默认。
+// Missing desired_state defaults to present (install): Plan-layer package intent
+// means "install this package", and among v1's frozen three values present is its natural default.
 func TestPackage_MissingDesiredStateDefaultsToPresent(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -407,7 +402,7 @@ func TestPackage_MissingDesiredStateDefaultsToPresent(t *testing.T) {
 	}
 }
 
-// key 拼错(例如 desired_stat)不得静默 fail-open 成 install:未知键即拒。
+// Misspelled key (e.g. desired_stat) must not silently fail open to install: unknown keys are rejected.
 func TestPackage_TypoKeyIsPersistent(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -423,7 +418,7 @@ func TestPackage_TypoKeyIsPersistent(t *testing.T) {
 	}
 }
 
-// absent 也要幂等:已卸载时再投一次不得再调卸载。
+// absent is also idempotent: re-delivering when already removed must not call remove again.
 func TestPackage_AbsentIsIdempotent(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -441,7 +436,7 @@ func TestPackage_AbsentIsIdempotent(t *testing.T) {
 	}
 }
 
-// 网络类失败可重试(DNS / 连接层)。
+// Network failures are retryable (DNS / connection layer).
 func TestPackage_NetworkFailureIsTransient(t *testing.T) {
 	h := &fakeHost{
 		manager:   "apt",
@@ -457,7 +452,7 @@ func TestPackage_NetworkFailureIsTransient(t *testing.T) {
 	}
 }
 
-// 已取消的 ctx:必须在发变更命令前中止。
+// Cancelled ctx: must abort before sending a change command.
 func TestPackage_CancelledContextAborts(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -475,8 +470,8 @@ func TestPackage_CancelledContextAborts(t *testing.T) {
 	}
 }
 
-// 口径 C:实际版本的主干与声明版本相符 → apply 成功。
-// 发行版后缀(-2ubuntu7.19 / -1.el9)必须被裁掉后再逐字比较。
+// Policy C: actual version trunk matches declared version -> apply succeeds.
+// Distro suffix (-2ubuntu7.19 / -1.el9) must be trimmed before exact comparison.
 func TestPackage_DeclaredVersionMatchesTrunk(t *testing.T) {
 	cases := []struct {
 		manager string
@@ -504,8 +499,8 @@ func TestPackage_DeclaredVersionMatchesTrunk(t *testing.T) {
 	}
 }
 
-// 口径 C:主干不符 → ErrPersistent,且错误文案同时带上声明值与实际值。
-// 不许把"装错了版本"报成成功,也不许自动降级/回滚。
+// Policy C: trunk mismatch -> ErrPersistent, and error text includes both declared and actual values.
+// Never report "wrong version installed" as success, and never automatically downgrade/roll back.
 func TestPackage_DeclaredVersionMismatchIsPersistent(t *testing.T) {
 	h := &fakeHost{
 		manager:   "apt",
@@ -527,7 +522,7 @@ func TestPackage_DeclaredVersionMismatchIsPersistent(t *testing.T) {
 	}
 }
 
-// 未声明 version → 不校验:行为与历史完全一致,连版本查询都不发。
+// Missing version -> no check: behavior identical to before, not even a version query is sent.
 func TestPackage_MissingVersionSkipsCheck(t *testing.T) {
 	h := &fakeHost{
 		manager:   "apt",
@@ -544,7 +539,7 @@ func TestPackage_MissingVersionSkipsCheck(t *testing.T) {
 	}
 }
 
-// desired_state=absent → 不校验版本(包本来就不该留在宿主上)。
+// desired_state=absent -> skip version check (the package should not remain on the host).
 func TestPackage_AbsentSkipsVersionCheck(t *testing.T) {
 	h := &fakeHost{
 		manager:   "apt",
@@ -561,8 +556,8 @@ func TestPackage_AbsentSkipsVersionCheck(t *testing.T) {
 	}
 }
 
-// 版本查询本身失败(非"未安装")→ ErrPersistent,如实说查不到实际版本;
-// 既不许当成相符,也不许当成不符。
+// Version query itself fails (not "not installed") -> ErrPersistent, honestly reporting that the actual version cannot be read;
+// never treat as match nor as mismatch.
 func TestPackage_VersionQueryFailureIsPersistent(t *testing.T) {
 	h := &fakeHost{
 		manager:    "apt",
@@ -581,8 +576,8 @@ func TestPackage_VersionQueryFailureIsPersistent(t *testing.T) {
 	}
 }
 
-// 幂等:同一个不符的 intent 重复投递,必须给出同一个结论 ——
-// 第二次因为"已装"走 no-op,也不能把失败翻成成功。
+// Idempotent: repeated delivery of the same mismatching intent must give the same result —
+// even though the second sees "installed" and no-ops, it must not flip failure to success.
 func TestPackage_VersionMismatchIsStableAcrossRetries(t *testing.T) {
 	h := &fakeHost{
 		manager:   "dnf",
@@ -603,8 +598,8 @@ func TestPackage_VersionMismatchIsStableAcrossRetries(t *testing.T) {
 	}
 }
 
-// 主干裁剪规则本身:去 epoch,再在第一个 '-' / '+' / '~' 处截断。
-// 这几条是口径 C 的比较基础,错了会让"同一上游版本"在别的发行版上误判。
+// Trunk trimming rule itself: strip epoch, then truncate at the first '-' / '+' / '~'.
+// These are the basis for Policy C comparison; if wrong, "same upstream version" is misjudged on another distro.
 func TestVersionTrunk(t *testing.T) {
 	cases := []struct {
 		actual string
@@ -624,12 +619,12 @@ func TestVersionTrunk(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 落点体检(高危判定的权威兜底):低危包若会落到要害路径,装之前就拒绝。
+// Landing check (authoritative fallback for high-risk classification): reject low-risk packages that would land on critical paths before installing.
 // ---------------------------------------------------------------------------
 
-// mutatingCall 报告一条命令是不是包管理器的**变更**动词。
+// mutatingCall reports whether a command is a package manager **change** verb.
 //
-// 不能用"调用过包管理器"来断言:落点体检自己也要调它(download),那不是变更。
+// Cannot assert by "called package manager": landing check also calls it (download), which is not a change.
 func mutatingCall(c []string) bool {
 	for _, a := range c[1:] {
 		switch a {
@@ -640,9 +635,9 @@ func mutatingCall(c []string) bool {
 	return false
 }
 
-// 低危包落到 /boot → 拒绝(ErrPersistent),且**不许**发出任何变更命令。
+// Low-risk package lands on /boot -> reject (ErrPersistent), and **must not** send any change command.
 //
-// 拒绝必须是不可重试的:高危变更失败后自动重试,正是这套兜底要防的事。
+// The rejection must be non-retryable: automatically retrying a failed high-risk change is exactly what this fallback prevents.
 func TestPackage_LowRiskCriticalLandingRefused(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{"grub2-efi-x64": true}}
 	h.replies = map[string]fakeReply{
@@ -668,12 +663,12 @@ func TestPackage_LowRiskCriticalLandingRefused(t *testing.T) {
 	}
 }
 
-// 已装 + present = 已到位(no-op):不做落点体检、也不发变更命令。
+// Installed + present = already in desired state (no-op): no landing check and no change command.
 //
-// Apply 的既有不变式是"已到位即 no-op"。落点体检拦的是**会往磁盘放文件**的
-// 变更(install / upgrade);no-op 什么都没放,把它判成失败等于打掉幂等语义:
-// 声明式收敛("这 200 台都要有 X")在 X 已装的机器上会集体报 persistent_failure,
-// 整批 dirty —— 而这批机器其实一台都不需要动。
+// Apply's existing invariant is "already in desired state is a no-op". The landing check stops **changes that write files to disk**
+// (install / upgrade); a no-op writes nothing, and treating it as failure would break idempotency:
+// declarative convergence ("all 200 machines must have X") on machines already with X would all report persistent_failure,
+// dirtying the whole batch — while none of those machines needed to change at all.
 func TestPackage_PresentAlreadyInstalledSkipsLandingCheck(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{"grub2-efi-x64": true}}
 	h.replies = map[string]fakeReply{
@@ -694,10 +689,10 @@ func TestPackage_PresentAlreadyInstalledSkipsLandingCheck(t *testing.T) {
 	}
 }
 
-// 已判 high 的 intent → 不做落点体检(直接装)。
+// Already-high intent -> no landing check (install directly).
 //
-// 理由:atomic 节点上"有回滚点、人已批过"的高危变更是合法的;在这里二次
-// 拒绝就与控制面准入冲突了。
+// Reason: on an atomic node, a high-risk change with a rollback point and human approval is legitimate; rejecting again here
+// would conflict with control-plane admission.
 func TestPackage_HighRiskSkipsLandingCheck(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	withFakeHost(t, h)
@@ -720,7 +715,7 @@ func TestPackage_HighRiskSkipsLandingCheck(t *testing.T) {
 	}
 }
 
-// 工具在、但这次查不到落点 → 拒绝(fail-closed):判不出 ≠ 安全。
+// Tool present but no landing paths this time -> reject (fail closed): undecidable != safe.
 func TestPackage_UnknownLandingRefused(t *testing.T) {
 	h := &fakeHost{manager: "apt", installed: map[string]bool{}}
 	h.replies = map[string]fakeReply{
@@ -742,10 +737,10 @@ func TestPackage_UnknownLandingRefused(t *testing.T) {
 	}
 }
 
-// 工具缺失(dnf download 没装)→ **不拒绝**:跳过体检,继续装。
+// Tool missing (dnf download not installed) -> **do not reject**: skip check, continue install.
 //
-// 这是宿主环境问题,不是这次变更的问题;混为一谈会得到"要么整个发行版
-// 不能装包,要么危险包照装"。
+// This is a host environment issue, not a change issue; conflating them gives "either the whole distro cannot install
+// packages, or dangerous packages install anyway".
 func TestPackage_ToolMissingProceeds(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
 	h.replies = map[string]fakeReply{
@@ -761,7 +756,7 @@ func TestPackage_ToolMissingProceeds(t *testing.T) {
 	}
 }
 
-// desired_state=absent → 不查落点:卸载不新增文件,查落点没有意义。
+// desired_state=absent -> no landing check: remove adds no files, so checking landing paths is meaningless.
 func TestPackage_AbsentSkipsLandingCheck(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{"nginx": true}}
 	withFakeHost(t, h)
@@ -779,10 +774,10 @@ func TestPackage_AbsentSkipsLandingCheck(t *testing.T) {
 	}
 }
 
-// 升级路径(已装 + latest)→ 只走本地清单,**绝不联网**。
+// Upgrade path (installed + latest) -> local listing only, **never network**.
 //
-// 升级时仓库不可达是常事;若走去下载,合法的升级会被判成"判不出落点"
-// 而拒绝。
+// Repository unreachability is common during upgrades; downloading would judge a legitimate upgrade as "cannot determine landing paths"
+// and reject it.
 func TestPackage_UpgradeUsesLocalListOnly(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{"nginx": true}}
 	h.replies = map[string]fakeReply{
