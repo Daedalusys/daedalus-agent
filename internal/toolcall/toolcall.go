@@ -1,9 +1,9 @@
-// toolcall.go 实现节点侧的只读工具调用面。
+// toolcall.go implements the node-side read-only tool-call surface.
 //
-// 放行条件是两道闸的「与」:策略白名单管「这台机器允许远程调什么」,
-// 插件自报的 ReadOnlyHint 管「这个工具本身有没有副作用」。参数原样透传给
-// 插件,插件自己的 shellpolicy / pathguard 仍然生效 —— 远程调用不绕过任何
-// 既有校验,也不在这里另造一套策略。
+// Admission requires both gates: the policy allowlist governs "what this machine allows remote calls to",
+// and the plugin's self-reported ReadOnlyHint governs "whether this tool itself has side effects". Arguments
+// pass through verbatim and the plugin's own shellpolicy / pathguard still apply — remote calls bypass no existing
+// validation, and no separate policy is invented here.
 package toolcall
 
 import (
@@ -23,28 +23,28 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// ErrDenied 表示调用被放行判定拒绝。具体是哪道闸由 DenyReason 给出;
-// 插件进程起不来、协议失败等不属于放行判定,调用方据此区分
-// 「节点拒了」与「节点够不着插件」。
+// ErrDenied means the call was denied by the admission decision. The specific gate is given by DenyReason;
+// plugin process startup failures and protocol errors are not admission decisions, so callers can
+// distinguish "node refused" from "node cannot reach the plugin".
 var ErrDenied = errors.New("toolcall: 工具调用被拒")
 
-// ErrPolicyUnavailable 表示运行期重读策略失败。调用方必须 fail-closed:
-// 既不能用旧快照继续放行,也不能把它当成「白名单为空」。
+// ErrPolicyUnavailable means re-reading the policy at runtime failed. Callers must fail closed:
+// neither keep allowing based on an old snapshot nor treat it as "the allowlist is empty".
 var ErrPolicyUnavailable = errors.New("toolcall: 远程工具白名单不可用")
 
-// DenyReason 说明被哪道闸拒的,写进审计供值班定位。
+// DenyReason states which gate refused the call; written to audit for operator triage.
 type DenyReason string
 
 const (
-	// DenyNotAllowlisted:plugin 或工具根本不在策略白名单里。
+	// DenyNotAllowlisted: the plugin or tool is not in the policy allowlist at all.
 	DenyNotAllowlisted DenyReason = "not_allowlisted"
-	// DenyNotReadOnly:工具在插件里存在,但没自报只读(写工具走这里)。
+	// DenyNotReadOnly: the tool exists in the plugin but does not self-report read-only (write tools land here).
 	DenyNotReadOnly DenyReason = "not_read_only"
-	// DenyNotExposed:工具在白名单里,但插件当前没有暴露它。
+	// DenyNotExposed: the tool is in the allowlist, but the plugin currently does not expose it.
 	DenyNotExposed DenyReason = "tool_not_exposed"
 )
 
-// deniedError 让 errors.Is(err, ErrDenied) 成立,同时携带具体原因。
+// deniedError makes errors.Is(err, ErrDenied) true while carrying the specific reason.
 type deniedError struct{ reason DenyReason }
 
 func (e *deniedError) Error() string {
@@ -55,7 +55,7 @@ func (e *deniedError) Is(target error) bool { return target == ErrDenied }
 
 func deny(reason DenyReason) error { return &deniedError{reason: reason} }
 
-// DenyReasonOf 提取被拒原因;不是放行判定错误时返回空串。
+// DenyReasonOf extracts the denial reason; returns an empty string when err is not an admission denial.
 func DenyReasonOf(err error) DenyReason {
 	var de *deniedError
 	if errors.As(err, &de) {
@@ -64,8 +64,8 @@ func DenyReasonOf(err error) DenyReason {
 	return ""
 }
 
-// ToolInfo 是一条工具元信息。PluginID 由 Caller.ListTools 在汇总时填上;
-// Session.ListTools 只填插件侧字段。
+// ToolInfo is one tool's metadata. PluginID is filled in by Caller.ListTools while aggregating;
+// Session.ListTools only fills plugin-side fields.
 type ToolInfo struct {
 	PluginID        string
 	Name            string
@@ -74,49 +74,49 @@ type ToolInfo struct {
 	ReadOnly        bool
 }
 
-// ToolResult 是一次工具调用的结果。
-// IsError 是插件自报的业务错误,不是传输失败 —— 后者走 error 返回值。
+// ToolResult is the result of one tool call.
+// IsError is a business error self-reported by the plugin, not a transport failure — the latter uses the error return.
 type ToolResult struct {
 	IsError      bool
 	ContentJSON  string
 	ErrorMessage string
 }
 
-// ListToolsResult 是一次工具集汇总的结果。
+// ListToolsResult is the aggregated result of one tool listing.
 type ListToolsResult struct {
 	Tools []ToolInfo
-	// SkippedPlugins 是 dial / 列工具失败、被跳过的插件数。控制面据此
-	// 判断这份清单是否完整。
+	// SkippedPlugins is the number of plugins skipped because dial / listing failed. The control plane uses
+	// it to judge whether this list is complete.
 	SkippedPlugins int
-	// LastErr 是最后一次跳过的错误,只用于审计与日志定位。
+	// LastErr is the last skip error, only for audit and log triage.
 	LastErr error
 }
 
-// Session 是一条已建立的插件 MCP 会话。
+// Session is an established plugin MCP session.
 type Session interface {
 	ListTools(ctx context.Context) ([]ToolInfo, error)
 	CallTool(ctx context.Context, name, argsJSON string) (ToolResult, error)
 	Close() error
 }
 
-// Dialer 建立到某个插件 MCP 服务器的会话。
+// Dialer establishes a session to a plugin MCP server.
 type Dialer interface {
 	Dial(ctx context.Context, pluginID string) (Session, error)
 }
 
-// Caller 是叠加白名单与只读判定后的工具调用入口。
+// Caller is the tool-call entry point with allowlist and read-only checks layered on.
 type Caller struct {
-	// Policy 是静态策略快照,只在 PolicyPath 为空(测试 / 静态注入)时生效。
+	// Policy is a static policy snapshot, effective only when PolicyPath is empty (tests / static injection).
 	Policy Policy
-	// PolicyPath 非空时每次调用前重读该文件。Register 上报的 digest 也来自
-	// 同一文件的当前内容,重读保证「上报的策略 = 执行的策略」,撤销不必
-	// 等重启。启动时的那次读取只做 fail-fast 校验。
+	// When PolicyPath is non-empty, re-read this file before each call. The digest Register reports also comes
+	// from the current contents of the same file; re-reading guarantees "reported policy = enforced policy", so
+	// revocation does not wait for a restart. The read at startup is only a fail-fast check.
 	PolicyPath string
 	Dialer     Dialer
 }
 
-// currentPolicy 返回本次调用应执行的策略。路径配置了就现读现用:
-// 读不到或解析失败一律返回 ErrPolicyUnavailable,绝不回落到旧快照。
+// currentPolicy returns the policy to enforce for this call. When a path is configured, read it fresh:
+// an unreadable or unparsable file returns ErrPolicyUnavailable, never falling back to an old snapshot.
 func (c *Caller) currentPolicy() (Policy, error) {
 	if c.PolicyPath == "" {
 		return c.Policy, nil
@@ -128,11 +128,11 @@ func (c *Caller) currentPolicy() (Policy, error) {
 	return pol, nil
 }
 
-// ListTools 汇总所有白名单插件里可远程调用的工具(白名单 ∩ 只读)。
+// ListTools aggregates remotely callable tools across all allowlisted plugins (allowlist ∩ read-only).
 //
-// 单个插件 dial 或列工具失败时跳过它:一个插件坏了不该让整台机器的工具集
-// 变空。但「全部白名单插件都失败」必须返回错误 —— 否则控制面看到的是
-// tools=[] 的成功结果,与「本来就没有可远程调用的工具」无法区分。
+// When a single plugin fails to dial or list tools, skip it: one broken plugin must not empty the whole
+// machine's tool set. But "all allowlisted plugins failed" must return an error — otherwise the control
+// plane sees a successful tools=[] result indistinguishable from "there were never any remotely callable tools".
 func (c *Caller) ListTools(ctx context.Context) (ListToolsResult, error) {
 	pol, err := c.currentPolicy()
 	if err != nil {
@@ -160,7 +160,7 @@ func (c *Caller) ListTools(ctx context.Context) (ListToolsResult, error) {
 	return result, nil
 }
 
-// listPluginTools 列出单个插件里既在白名单内、又自报只读的工具。
+// listPluginTools lists tools in one plugin that are both allowlisted and self-report read-only.
 func (c *Caller) listPluginTools(ctx context.Context, pluginID string, pol Policy) ([]ToolInfo, error) {
 	if c.Dialer == nil {
 		return nil, fmt.Errorf("toolcall: 未装配 Dialer")
@@ -194,11 +194,11 @@ func (c *Caller) listPluginTools(ctx context.Context, pluginID string, pol Polic
 	return out, nil
 }
 
-// CallTool 按固定顺序做三步判定:白名单 → 插件暴露且自报只读 → 执行。
+// CallTool performs three checks in fixed order: allowlist → plugin exposes it and self-reports read-only → execute.
 //
-// 第二步必须重新问插件要工具清单,而不是信任白名单:白名单里混进写工具
-// (人工维护失误、插件升级新增写工具)也会在这里被拒,写工具因此不需要
-// 额外的黑名单。
+// The second step must re-query the plugin's tool list rather than trust the allowlist: a write tool that
+// slips into the allowlist (manual maintenance mistake, plugin upgrade adding a write tool) is refused here
+// too, so write tools need no extra blacklist.
 func (c *Caller) CallTool(ctx context.Context, pluginID, toolName, argsJSON string) (ToolResult, error) {
 	pol, err := c.currentPolicy()
 	if err != nil {
@@ -245,27 +245,27 @@ func (c *Caller) CallTool(ctx context.Context, pluginID, toolName, argsJSON stri
 	return res, nil
 }
 
-// 插件根目录与 daedalus-host 共用同一个环境变量:镜像级只配一处。
+// Plugin root directory uses the same env var as daedalus-host: configured in one place at image level.
 const (
 	defaultPluginDir = "/opt/daedalus/plugins"
 	pluginDirEnv     = "DAEDALUS_PLUGIN_DIR"
-	// denoBinary 与宿主渲染 systemd 单元时用的路径一致;deno 插件由
-	// entrypoint 携带权限旗标,脚本路径放在参数尾部。
+	// denoBinary matches the path used by the host when rendering systemd units; deno plugins carry
+	// permission flags from entrypoint and the script path goes at the end of the argument list.
 	denoBinary = "/usr/local/bin/deno"
 )
 
-// spawnDialer 是生产 Dialer:按插件 manifest 现起一个 MCP stdio 服务器。
+// spawnDialer is the production Dialer: spawns an MCP stdio server per plugin manifest on demand.
 //
-// 生命周期取「每次调用 spawn + 用完退出」:节点上的只读调用是低频巡检,
-// 常驻连接要多养一套进程监管与重启逻辑,崩溃面更大;代价只是每次一次
-// MCP 握手。
+// Lifecycle is "spawn per call + exit when done": read-only calls on a node are low-frequency
+// inspection; persistent connections would need another process supervision and restart layer with
+// a bigger crash surface, at the cost of just one MCP handshake per call.
 type spawnDialer struct {
 	root    string
 	version string
 }
 
-// NewSpawnDialer 构造生产 Dialer。插件根目录可用 DAEDALUS_PLUGIN_DIR
-// 覆盖(与 daedalus-host 同一个变量),version 进 MCP 客户端自报的实现信息。
+// NewSpawnDialer constructs the production Dialer. The plugin root can be overridden by
+// DAEDALUS_PLUGIN_DIR (the same variable as daedalus-host); version goes into the MCP client's implementation info.
 func NewSpawnDialer(version string) Dialer {
 	root := os.Getenv(pluginDirEnv)
 	if root == "" {
@@ -290,10 +290,10 @@ func (d *spawnDialer) Dial(ctx context.Context, pluginID string) (Session, error
 	return &mcpSession{cs: cs}, nil
 }
 
-// command 从插件目录的 manifest 构造启动命令。
+// command builds the launch command from the plugin directory's manifest.
 //
-// executable 由 manifest 给出,不写死在代码里;plugin id 与 executable 都
-// 要过 SDK 的路径校验,避免 manifest 里的 ../ 把命令指到插件目录外。
+// executable comes from the manifest and is not hardcoded; both plugin id and executable must pass
+// the SDK's path validation so ../ in a manifest cannot point the command outside the plugin directory.
 func (d *spawnDialer) command(ctx context.Context, pluginID string) (*exec.Cmd, error) {
 	if !plugin.ValidID(pluginID) {
 		return nil, fmt.Errorf("toolcall: 非法 plugin id %q", pluginID)
@@ -323,20 +323,20 @@ func (d *spawnDialer) command(ctx context.Context, pluginID string) (*exec.Cmd, 
 	default:
 		return nil, fmt.Errorf("toolcall: 插件 %s 的 runtime %q 不受支持", pluginID, m.Runtime)
 	}
-	// 不接 stderr 等于把它丢进 /dev/null:MCP 握手失败时插件自己的崩溃
-	// 原因就再也看不到了。逐块转进本进程日志,并带 plugin id 前缀。
+	// Leaving stderr unconnected drops it into /dev/null: when the MCP handshake fails, the plugin's own
+	// crash reason becomes invisible. Forward chunks into this process's log with a plugin id prefix.
 	cmd.Stderr = &pluginStderr{pluginID: pluginID}
 	cmd.Dir = dir
 	cmd.Env = pluginEnv(d.root)
 	return cmd, nil
 }
 
-// pluginEnv 返回插件子进程的干净环境。
+// pluginEnv returns a clean environment for the plugin child process.
 //
-// 不能 os.Environ() 透传:ALLOW_COMMANDS 是 REPLACE 语义,agent 环境里带着
-// 它就会给插件一套不同于其 systemd 单元的命令白名单,等于从 agent 环境旁路
-// 插件策略。只给运行必需项:PATH、插件根目录,以及显式配置的策略路径与
-// 语言变量;ALLOW_COMMANDS / DAEDALUS_POLICY_MODE 一律不带。
+// Do not pass os.Environ() through: ALLOW_COMMANDS has REPLACE semantics; if the agent environment
+// carries it, the plugin gets a command allowlist different from its systemd unit, bypassing plugin
+// policy from the agent environment. Provide only runtime essentials: PATH, plugin root, and explicitly
+// configured policy path and locale variables; ALLOW_COMMANDS / DAEDALUS_POLICY_MODE are never included.
 func pluginEnv(root string) []string {
 	env := []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -350,7 +350,7 @@ func pluginEnv(root string) []string {
 	return env
 }
 
-// pluginStderr 把插件 stderr 转发到 agent 日志。
+// pluginStderr forwards plugin stderr to the agent log.
 type pluginStderr struct{ pluginID string }
 
 func (w *pluginStderr) Write(p []byte) (int, error) {
@@ -360,7 +360,7 @@ func (w *pluginStderr) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// mcpSession 把 SDK 的 *mcp.ClientSession 适配成本包的 Session。
+// mcpSession adapts the SDK's *mcp.ClientSession to this package's Session.
 type mcpSession struct {
 	cs *mcp.ClientSession
 }
@@ -393,8 +393,8 @@ func (s *mcpSession) ListTools(ctx context.Context) ([]ToolInfo, error) {
 }
 
 func (s *mcpSession) CallTool(ctx context.Context, name, argsJSON string) (ToolResult, error) {
-	// 空入参按空对象发:插件普遍按 object 解析参数,发空字符串会让
-	// JSON-RPC 序列化在客户端就失败,错误看起来像传输问题。
+	// Empty arguments are sent as an empty object: plugins generally parse arguments as an object, and
+	// sending an empty string makes JSON-RPC serialization fail on the client, looking like a transport issue.
 	args := json.RawMessage(argsJSON)
 	if strings.TrimSpace(argsJSON) == "" {
 		args = json.RawMessage("{}")
@@ -422,7 +422,7 @@ func (s *mcpSession) CallTool(ctx context.Context, name, argsJSON string) (ToolR
 
 func (s *mcpSession) Close() error { return s.cs.Close() }
 
-// textOf 拼接返回内容里的文本片段,用作业务错误的可读原因。
+// textOf joins text fragments in the returned content as a human-readable reason for business errors.
 func textOf(content []mcp.Content) string {
 	var b strings.Builder
 	for _, item := range content {

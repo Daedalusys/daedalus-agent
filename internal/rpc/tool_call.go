@@ -1,12 +1,12 @@
-// tool_call.go 实现 ListTools / CallTool 两个只读工具调用 RPC。
+// tool_call.go implements the ListTools / CallTool read-only tool-call RPCs.
 //
-// handler 只做协议映射与留痕:白名单与 ReadOnlyHint 两道闸在
-// internal/toolcall 完成,这里不重复实现策略,也不替插件做参数校验 ——
-// 入参原样透传,插件自己的 shellpolicy / pathguard 仍然生效。
+// The handler only does protocol mapping and auditing: the allowlist and ReadOnlyHint
+// gates live in internal/toolcall, so this layer does not re-implement policy or validate
+// arguments for the plugin — arguments pass through verbatim and the plugin's own shellpolicy / pathguard still apply.
 //
-// 审计 outcome 沿用仓内既有词表:成功 `ok`;放行判定拒绝
-// `refused: <reason>`;执行失败 `<kind>: <detail>`(kind 为 list_failed /
-// plugin_unavailable / policy_unavailable / tool_failed)。
+// Audit outcomes follow the repo's existing vocabulary: success `ok`; admission denial
+// `refused: <reason>`; execution failure `<kind>: <detail>` (kind is list_failed /
+// plugin_unavailable / policy_unavailable / tool_failed).
 package rpc
 
 import (
@@ -25,20 +25,20 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/toolcall"
 )
 
-// 审计里的 tool 名。list 与 call 分开,控制面/运维可以直接按它们筛选。
+// Audit tool names. List and call are separate so control plane / ops can filter by them directly.
 const (
 	auditToolCallListTools = "tool_call_list_tools"
 	auditToolCall          = "tool_call"
 )
 
-// auditIdentityToolCall 标记这些事件由控制面的远程调用发起,不是本机操作。
+// auditIdentityToolCall marks these events as initiated by control-plane remote calls, not local operations.
 const auditIdentityToolCall = "control-plane"
 
-// ListTools 返回节点上既在白名单内、又自报只读的工具。
+// ListTools returns tools on the node that are both allowlisted and self-report read-only.
 //
-// 未配置工具调用面(ToolCaller == nil)时返回空工具集而不是错误:节点没有
-// 远程面是正常形态,RPC 成功,审计也记成功(带 reason 便于区分「空白名单」
-// 与「清单不完整」)。
+// When the tool-call surface is not configured (ToolCaller == nil), return an empty tool set rather than an error:
+// a node with no remote surface is a normal shape, the RPC succeeds and audit records success too (with reason
+// to distinguish "empty allowlist" from "incomplete list").
 func (s *agentService) ListTools(ctx context.Context, _ *agentv1.ListToolsRequest) (*agentv1.ListToolsResponse, error) {
 	if s.toolCaller == nil {
 		seq := s.recordToolCallEvent(auditToolCallListTools, "ok", map[string]string{
@@ -82,15 +82,15 @@ func (s *agentService) ListTools(ctx context.Context, _ *agentv1.ListToolsReques
 	return &agentv1.ListToolsResponse{Tools: out, AuditSeq: seq}, nil
 }
 
-// CallTool 远程调用一个只读工具。每次调用(含被拒)都落一条审计。
+// CallTool remotely invokes a read-only tool. Every call (including denials) writes an audit record.
 //
-// 错误码与控制面的分类约定一一对应:
-//   - FailedPrecondition:节点没配工具调用面,或策略文件当前读不懂;
-//   - PermissionDenied:白名单或只读判定不通过;
-//   - Unavailable:插件进程起不来 / 协议失败(节点够不着插件)。
+// Error codes map one-to-one to the control plane's classification contract:
+//   - FailedPrecondition: the node has no tool-call surface, or the policy file cannot currently be read;
+//   - PermissionDenied: allowlist or read-only check failed;
+//   - Unavailable: plugin process cannot start / protocol failure (the node cannot reach the plugin).
 //
-// 插件自报的业务错误不是 RPC 错误:它在 IsError 里原样返回,证据原文
-// 留在 ContentJson。
+// A business error self-reported by the plugin is not an RPC error: it is returned as-is in IsError and the
+// original evidence text stays in ContentJson.
 func (s *agentService) CallTool(ctx context.Context, req *agentv1.CallToolRequest) (*agentv1.CallToolResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "请求不能为空")
@@ -150,10 +150,10 @@ func (s *agentService) CallTool(ctx context.Context, req *agentv1.CallToolReques
 	}, nil
 }
 
-// recordToolCallEvent 把一次远程工具调用写进进程级哈希链,返回新 seq。
+// recordToolCallEvent writes one remote tool call into the per-process hash chain and returns the new seq.
 //
-// audit 为 nil(测试或未配置链)时返回 0;写链失败只记日志,绝不改变 RPC
-// 的对外结局 —— 与既有 handler 的处理保持一致。
+// When audit is nil (tests or unconfigured chain) it returns 0; a chain write failure only logs and never
+// changes the RPC's outward result — consistent with existing handlers.
 func (s *agentService) recordToolCallEvent(tool, outcome string, args map[string]string) uint64 {
 	if s.audit == nil {
 		return 0

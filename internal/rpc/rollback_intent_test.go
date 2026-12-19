@@ -1,5 +1,5 @@
-// RollbackIntent 的 RPC 行为:PLAN 只出计划、APPLY 校验 token 后执行;
-// 以及 ApplyIntent 的回滚句柄回填与高危准入。
+// RollbackIntent RPC behaviour: PLAN only produces a plan, APPLY verifies the token then executes;
+// plus ApplyIntent rollback-handle backfill and high-risk admission.
 package rpc_test
 
 import (
@@ -20,7 +20,7 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/tx"
 )
 
-// fakeRollbackRunner 记录回滚执行;不碰宿主。
+// fakeRollbackRunner records rollback execution; does not touch the host.
 type fakeRollbackRunner struct {
 	mu    sync.Mutex
 	calls [][]rollback.Step
@@ -40,8 +40,8 @@ func (f *fakeRollbackRunner) recorded() [][]rollback.Step {
 	return append([][]rollback.Step(nil), f.calls...)
 }
 
-// startRollbackRig 起一个注入了 fake runner 的服务;dataDir 非空时复用
-// 同一个 data dir(用来模拟进程重启:token key 还是那份)。
+// startRollbackRig starts a service with an injected fake runner; a non-empty dataDir reuses
+// the same data dir (to simulate process restart: the token key is the same one).
 func startRollbackRig(t *testing.T, runner rpc.RollbackRunner, dataDir string) *testRig {
 	t.Helper()
 	return startTestServerFull(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE,
@@ -55,7 +55,7 @@ func startRollbackRig(t *testing.T, runner rpc.RollbackRunner, dataDir string) *
 		})
 }
 
-// planDnf 发一次 PLAN 并返回响应(helper 让 APPLY 用例复用同一份计划)。
+// planDnf sends a PLAN and returns the response (helper so APPLY cases reuse the same plan).
 func planDnf(t *testing.T, rig *testRig, intentID string) *agentv1.RollbackIntentResponse {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -71,7 +71,7 @@ func planDnf(t *testing.T, rig *testRig, intentID string) *agentv1.RollbackInten
 	return resp
 }
 
-// PLAN 只出计划:返回步骤 + plan_hash + token,一条命令都不执行。
+// PLAN only produces a plan: returns steps + plan_hash + token, executing no command.
 func TestRollbackIntent_PlanDoesNotExecute(t *testing.T) {
 	runner := &fakeRollbackRunner{}
 	rig := startRollbackRig(t, runner, "")
@@ -98,7 +98,7 @@ func TestRollbackIntent_PlanDoesNotExecute(t *testing.T) {
 	}
 }
 
-// APPLY 缺 token → REFUSED,且不执行任何步骤。
+// APPLY missing token → REFUSED, and executes no steps.
 func TestRollbackIntent_ApplyWithoutTokenRefused(t *testing.T) {
 	runner := &fakeRollbackRunner{}
 	rig := startRollbackRig(t, runner, "")
@@ -126,7 +126,7 @@ func TestRollbackIntent_ApplyWithoutTokenRefused(t *testing.T) {
 	}
 }
 
-// APPLY 正常路径:token 验过 → 执行计划里的步骤 → APPLIED。
+// APPLY happy path: token verifies → execute the plan's steps → APPLIED.
 func TestRollbackIntent_ApplyHappyPath(t *testing.T) {
 	runner := &fakeRollbackRunner{}
 	rig := startRollbackRig(t, runner, "")
@@ -159,7 +159,7 @@ func TestRollbackIntent_ApplyHappyPath(t *testing.T) {
 	}
 }
 
-// 同一个 token 第二次 APPLY 必须被拒(单次使用)。
+// The same token applied a second time must be refused (single-use).
 func TestRollback_TokenSingleUse(t *testing.T) {
 	runner := &fakeRollbackRunner{}
 	rig := startRollbackRig(t, runner, "")
@@ -194,7 +194,7 @@ func TestRollback_TokenSingleUse(t *testing.T) {
 	}
 }
 
-// 进程重启后旧 token 失效:同一个 data dir 上的新服务不认上一个进程签的 token。
+// Old tokens are invalid after process restart: a new service on the same data dir does not accept tokens signed by the previous process.
 func TestRollback_TokenInvalidAfterRestart(t *testing.T) {
 	dataDir := t.TempDir()
 
@@ -227,7 +227,7 @@ func TestRollback_TokenInvalidAfterRestart(t *testing.T) {
 	}
 }
 
-// 计划哈希被换掉(admin 中途改了步骤) → REFUSED。
+// Plan hash swapped (admin changed steps midway) → REFUSED.
 func TestRollback_RejectsTamperedPlan(t *testing.T) {
 	runner := &fakeRollbackRunner{}
 	rig := startRollbackRig(t, runner, "")
@@ -235,7 +235,7 @@ func TestRollback_RejectsTamperedPlan(t *testing.T) {
 
 	plan := planDnf(t, rig, "i-rb-tamper")
 	steps := plan.GetSteps()
-	steps[0].Command = "dnf history undo 43" // 改了命令,哈希不再对得上
+	steps[0].Command = "dnf history undo 43" // command changed; the hash no longer matches
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -258,7 +258,7 @@ func TestRollback_RejectsTamperedPlan(t *testing.T) {
 	}
 }
 
-// admin 改过的计划里塞了未标人审的 rm -rf → PLAN 就拒绝。
+// Admin-modified plan with an unmarked-for-review rm -rf → PLAN refuses.
 func TestRollback_RejectsUnmarkedDestructiveStep(t *testing.T) {
 	rig := startRollbackRig(t, &fakeRollbackRunner{}, "")
 	defer rig.Cleanup()
@@ -272,7 +272,7 @@ func TestRollback_RejectsUnmarkedDestructiveStep(t *testing.T) {
 		Steps: []*agentv1.RollbackStep{{
 			Kind:    agentv1.RollbackStepKind_ROLLBACK_STEP_KIND_FILE_DELETE,
 			Command: "rm -rf /var/lib/nginx",
-			// HumanReviewRequired 漏标
+			// HumanReviewRequired left unset
 		}},
 	})
 	if err != nil {
@@ -283,7 +283,7 @@ func TestRollback_RejectsUnmarkedDestructiveStep(t *testing.T) {
 	}
 }
 
-// 标了人审但路径不归包所有 → 仍然拒绝。
+// Marked for human review but paths are not owned by the package → still refused.
 func TestRollback_RejectsNonPackageOwnedRm(t *testing.T) {
 	rig := startRollbackRig(t, &fakeRollbackRunner{}, "")
 	defer rig.Cleanup()
@@ -308,7 +308,7 @@ func TestRollback_RejectsNonPackageOwnedRm(t *testing.T) {
 	}
 }
 
-// handleTxFactory 返回一个恒 SUCCESS 的事务,并回填给定句柄。
+// handleTxFactory returns a transaction that always succeeds and fills in the given handle.
 func handleTxFactory(handle string) rpc.TxFactory {
 	return func(rollback.Backend, string, *atomic.Uint64, *audit.Local) tx.Tx {
 		return cannedTx{onRun: func(_ context.Context, req *agentv1.ApplyIntentRequest) (*agentv1.ApplyIntentResponse, error) {
@@ -321,7 +321,7 @@ func handleTxFactory(handle string) rpc.TxFactory {
 	}
 }
 
-// 句柄捕获失败(空句柄)不得把 apply 报成失败:变更已经在宿主上了。
+// Handle capture failure (empty handle) must not mark apply as failed: the change is already on the host.
 func TestApplyIntent_HandleCaptureFailureStillSucceeds(t *testing.T) {
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, handleTxFactory(""))
 	defer rig.Cleanup()
@@ -345,7 +345,7 @@ func TestApplyIntent_HandleCaptureFailureStillSucceeds(t *testing.T) {
 	}
 }
 
-// 高危 + 有句柄 → 放行,并把句柄带回控制面。
+// High-risk + non-empty handle → allowed, and the handle is returned to the control plane.
 func TestApplyIntent_HighRiskWithHandleAllowed(t *testing.T) {
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, handleTxFactory("dnf-history:42"))
 	defer rig.Cleanup()
@@ -369,7 +369,7 @@ func TestApplyIntent_HighRiskWithHandleAllowed(t *testing.T) {
 	}
 }
 
-// 高危 + package/service + 空句柄 → 改判拒绝(低危不受影响)。
+// High-risk + package/service + empty handle → reclassified as refused (low-risk unaffected).
 func TestApplyIntent_HighRiskWithoutHandleRefused(t *testing.T) {
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, handleTxFactory(""))
 	defer rig.Cleanup()
@@ -393,8 +393,8 @@ func TestApplyIntent_HighRiskWithoutHandleRefused(t *testing.T) {
 	}
 }
 
-// 高危 package 的失败结局不能被"没有句柄"这一条改写:可重试的失败必须仍是
-// TRANSIENT_FAILURE,否则控制面不会重试一次本来能成功的装包。
+// A failure outcome of high-risk package must not be rewritten by the "no handle" rule: a retryable failure must stay
+// TRANSIENT_FAILURE, otherwise the control plane would not retry a package install that could still succeed.
 func TestApplyIntent_HighRiskTransientFailureNotRejudged(t *testing.T) {
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE,
 		func(rollback.Backend, string, *atomic.Uint64, *audit.Local) tx.Tx {
@@ -423,8 +423,8 @@ func TestApplyIntent_HighRiskTransientFailureNotRejudged(t *testing.T) {
 	}
 }
 
-// 计划里只要有一step要求人审,整份计划就不能标成可自动执行 —— 否则 admin
-// 往自动计划里塞一条人审步骤,控制面会照 auto_ok 无人值守地跑掉。
+// If any step in the plan requires human review, the whole plan cannot be marked auto-executable — otherwise an admin
+// could insert a human-review step into an auto plan and the control plane would run it unattended via auto_ok.
 func TestRollback_PlanWithHumanReviewIsNotAuto(t *testing.T) {
 	rig := startRollbackRig(t, &fakeRollbackRunner{}, "")
 	defer rig.Cleanup()
@@ -464,9 +464,9 @@ func TestRollback_PlanWithHumanReviewIsNotAuto(t *testing.T) {
 	}
 }
 
-// 执行中途失败 → FAILED(不是 APPLIED、也不是 REFUSED),且链上留 rollback.failed。
-// 「退出码非 0 就是失败」在 rollback 包由 TestApply_StopsOnFirstFailure 钉住,
-// 这里钉 wire 侧的结局映射。
+// Mid-execution failure → FAILED (not APPLIED, not REFUSED), and rollback.failed is left on the chain.
+// "non-zero exit code means failure" is pinned in the rollback package by TestApply_StopsOnFirstFailure;
+// this pins the wire-level outcome mapping.
 func TestRollback_NativeUndoFailure(t *testing.T) {
 	runner := &fakeRollbackRunner{err: fmt.Errorf("%w: step 0 (dnf history undo 42): exit status 1", rollback.ErrStepFailed)}
 	rig := startRollbackRig(t, runner, "")

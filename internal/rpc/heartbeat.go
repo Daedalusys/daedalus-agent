@@ -2,8 +2,8 @@
 //
 // Wire-protocol role:
 //
-//   - 周期性保活 (default 30s, 控制面可通过 Register 响应调整)
-//   - ack + next_heartbeat_seconds + pending_intents 通知
+//   - periodic keepalive (default 30s; the control plane can adjust it via the Register response)
+//   - ack + next_heartbeat_seconds + pending_intents notification
 //
 // Behaviour:
 //
@@ -11,8 +11,8 @@
 //     they disagree the client is either stale (server rotated
 //     and re-issued a new node_id) or hostile (replaying an
 //     old Heartbeat). Either way we reject with FailedPrecondition.
-//  2. 回报 ack=true、配置的心跳间隔,以及**真实**的 pending_intents ——
-//     已受理但尚未完成的 ApplyIntent 数。
+//  2. Return ack=true, the configured heartbeat interval, and the **real** pending_intents —
+//     the number of accepted but unfinished ApplyIntent calls.
 //
 // We intentionally do NOT log every Heartbeat: at 30s cadence a
 // noisy log fills quickly. Diagnostics live in the agent's
@@ -39,7 +39,7 @@ import (
 // Response:
 //   - ack: true.
 //   - next_heartbeat_seconds: heartbeatIntervalSeconds.
-//   - pending_intents:已受理但尚未完成的 ApplyIntent 数。
+//   - pending_intents: number of accepted but unfinished ApplyIntent calls.
 func (s *agentService) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (*agentv1.HeartbeatResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "Heartbeat: nil request")

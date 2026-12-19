@@ -1,15 +1,15 @@
-// RollbackIntent handler:PLAN 出计划,APPLY 校验 token 后执行。
+// RollbackIntent handler: PLAN builds a plan, APPLY verifies the token and executes.
 //
-// 边界(与设计稿 D2/D3 对齐):
+// Boundaries (aligned with design D2/D3):
 //
-//   - PLAN **不执行任何命令**,只读查询包管理器历史 / 版本;
-//   - APPLY 必须带 plan_hash + approve_token,且请求里的步骤必须能重算出
-//     同一个哈希 —— 计划不能在 APPLY 时被静默替换;
-//   - 计划哈希只覆盖上了 wire 的字段,所以 admin 想改命令就得重新 PLAN;
-//   - 每个结局都进链:rollback.planned / applied / refused / failed。
+//   - PLAN **executes no commands**, only read-only queries of package manager history / versions;
+//   - APPLY must carry plan_hash + approve_token, and the request's steps must recompute the same hash —
+//     the plan cannot be silently swapped at APPLY time;
+//   - The plan hash only covers fields that went on the wire, so an admin who wants to change commands must re-PLAN;
+//   - Every outcome goes on the chain: rollback.planned / applied / refused / failed.
 //
-// token 的语义边界(别读大):它只证明「这次 APPLY 绑定的就是那份
-// plan_hash」,不证明有人看过计划 —— 人在环路里由控制面保证。
+// Token semantics (do not over-read): it only proves that this APPLY is bound to that plan_hash,
+// not that a human reviewed the plan — human-in-the-loop is guaranteed by the control plane.
 package rpc
 
 import (
@@ -50,7 +50,7 @@ func (s *agentService) RollbackIntent(ctx context.Context, req *agentv1.Rollback
 	return s.refuseRollback(req, fmt.Sprintf("refused: unknown rollback mode %v", req.GetMode())), nil
 }
 
-// rollbackPlan 生成不可变计划 + plan_hash + 一次性 token。不执行任何命令。
+// rollbackPlan builds an immutable plan + plan_hash + one-time token. Executes no commands.
 func (s *agentService) rollbackPlan(ctx context.Context, req *agentv1.RollbackIntentRequest) *agentv1.RollbackIntentResponse {
 	if s.rollbackTokens == nil {
 		return s.refuseRollback(req, "refused: rollback channel is not armed")
@@ -59,7 +59,7 @@ func (s *agentService) rollbackPlan(ctx context.Context, req *agentv1.RollbackIn
 	if err != nil {
 		return s.refuseRollback(req, fmt.Sprintf("refused: cannot build a rollback plan: %v", err))
 	}
-	// admin 改过的步骤:用与执行阶段同一套判定校验后才进计划。
+	// Steps modified by the admin are validated with the same rules as the execution phase before entering the plan.
 	if len(req.GetSteps()) > 0 {
 		steps, verr := s.validatePlanSteps(req.GetRollbackHandle(), req.GetSteps())
 		if verr != nil {
@@ -67,8 +67,8 @@ func (s *agentService) rollbackPlan(ctx context.Context, req *agentv1.RollbackIn
 		}
 		plan.Steps = steps
 	}
-	// 只要有一step要求人审,整份计划就不能标成可自动执行:否则 admin 往
-	// 自动计划里塞一条人审步骤,控制面会照 auto_ok 无人值守地跑掉。
+	// If any step requires human review, the whole plan cannot be marked auto-executable: otherwise an admin
+	// could insert a human-review step into an auto plan and the control plane would run it unattended via auto_ok.
 	if hasHumanReview(plan.Steps) {
 		plan.AutoOK = false
 	}
@@ -95,7 +95,7 @@ func (s *agentService) rollbackPlan(ctx context.Context, req *agentv1.RollbackIn
 	}
 }
 
-// rollbackApply 校验 token 与计划哈希后执行步骤。
+// rollbackApply verifies the token and plan hash, then executes the steps.
 func (s *agentService) rollbackApply(ctx context.Context, req *agentv1.RollbackIntentRequest) *agentv1.RollbackIntentResponse {
 	if s.rollbackTokens == nil {
 		return s.refuseRollback(req, "refused: rollback channel is not armed")
@@ -114,26 +114,26 @@ func (s *agentService) rollbackApply(ctx context.Context, req *agentv1.RollbackI
 	if err != nil {
 		return s.refuseRollback(req, fmt.Sprintf("refused: %v", err))
 	}
-	// 步骤必须与计划一致:哈希对不上就是"计划被换过"。
+	// Steps must match the plan: a hash mismatch means "the plan was swapped".
 	plan := rollback.Plan{Handle: req.GetRollbackHandle(), Steps: steps}
 	if plan.Hash() != req.GetPlanHash() {
 		return s.refuseRollback(req, "refused: plan_hash does not match the steps")
 	}
-	// rm 步的路径归属要用 agent 按句柄重查的包文件清单复核;请求里没有这份
-	// 清单,也不接受请求方声明。放在 token 校验之前:取清单失败不该把一个
-	// 有效 token 白白烧掉。执行阶段 ValidateStep 会重查一次,绕不过去。
+	// Path ownership of rm steps is re-checked by the agent against the package file list looked up by handle;
+	// the request neither carries that list nor is trusted to declare it. This runs before token verification: a
+	// failure to fetch the list must not burn a valid token for nothing. Execution-phase ValidateStep re-checks again, so it cannot be bypassed.
 	if err := rollback.VerifyOwnership(steps); err != nil {
 		return s.refuseRollback(req, fmt.Sprintf("refused: %v", err))
 	}
-	// token 绑定 plan_hash + intent_id,单次使用。放在哈希校验之后:先确认
-	// 这是同一份计划,再消耗 token。
+	// The token binds plan_hash + intent_id and is single-use. Placed after the hash check: first confirm
+	// this is the same plan, then consume the token.
 	if err := s.rollbackTokens.Verify(req.GetApproveToken(), req.GetPlanHash(), req.GetIntentId(), time.Now()); err != nil {
 		return s.refuseRollback(req, fmt.Sprintf("refused: %v", err))
 	}
 
 	if err := s.rollbackRunner.Run(ctx, steps); err != nil {
-		// 执行失败与"计划没通过校验"是两种结局:前者宿主可能已被改动,
-		// 后者一步都没跑。控制面看到的结果码不同。
+		// Execution failure and "plan failed validation" are two different outcomes: with the former the host may
+		// have been modified, with the latter not a single step ran. The control plane sees different result codes.
 		if errors.Is(err, rollback.ErrStepFailed) {
 			return s.failedRollback(req, err)
 		}
@@ -154,11 +154,11 @@ func (s *agentService) rollbackApply(ctx context.Context, req *agentv1.RollbackI
 	}
 }
 
-// validatePlanSteps 把 admin 改过的步骤并进计划,并用与执行阶段同一套判定
-// 校验。
+// validatePlanSteps merges admin-modified steps into the plan and validates them with the same rules
+// as the execution phase.
 //
-// 删除路径的归属不来自请求,也不来自基础计划:ValidateStep 会按句柄重查
-// 包管理器的文件清单。请求方没法通过"声明这些路径归我"把删除范围扩到包以外。
+// Path ownership for delete steps does not come from the request or the base plan: ValidateStep re-queries
+// the package manager's file list by handle. The requester cannot widen deletion scope outside the package by "declaring these paths mine".
 func (s *agentService) validatePlanSteps(handle string, protoSteps []*agentv1.RollbackStep) ([]rollback.Step, error) {
 	steps, err := stepsFromProto(protoSteps, handle)
 	if err != nil {
@@ -172,7 +172,7 @@ func (s *agentService) validatePlanSteps(handle string, protoSteps []*agentv1.Ro
 	return steps, nil
 }
 
-// hasHumanReview 报告步骤里有没有要求人审的。
+// hasHumanReview reports whether any step requires human review.
 func hasHumanReview(steps []rollback.Step) bool {
 	for _, s := range steps {
 		if s.HumanReview {
@@ -182,10 +182,10 @@ func hasHumanReview(steps []rollback.Step) bool {
 	return false
 }
 
-// refuseRollback 记录一次回滚拒绝并返回 in-body 的拒绝响应。
+// refuseRollback records a rollback refusal and returns an in-body refusal response.
 //
-// 拒绝是一次**成功**的 RPC:控制面需要这条记录,transport 错误分不清
-// "逻辑拒绝"与"链路断了"。
+// A refusal is a **successful** RPC: the control plane needs this record, and a transport error cannot
+// distinguish "logical refusal" from "link broken".
 func (s *agentService) refuseRollback(req *agentv1.RollbackIntentRequest, outcome string) *agentv1.RollbackIntentResponse {
 	seq := s.auditSeq.Add(1)
 	log.Printf("agent: RollbackIntent refused: intent_id=%q handle=%q mode=%v audit_seq=%d — %s",
@@ -201,7 +201,7 @@ func (s *agentService) refuseRollback(req *agentv1.RollbackIntentRequest, outcom
 	}
 }
 
-// failedRollback 记录一次执行中途失败。已执行步骤不回退(不自动重跑)。
+// failedRollback records a mid-execution failure. Completed steps are not rolled back (no automatic rerun).
 func (s *agentService) failedRollback(req *agentv1.RollbackIntentRequest, runErr error) *agentv1.RollbackIntentResponse {
 	seq := s.auditSeq.Add(1)
 	log.Printf("agent: RollbackIntent failed: intent_id=%q handle=%q audit_seq=%d err=%v",
@@ -218,13 +218,13 @@ func (s *agentService) failedRollback(req *agentv1.RollbackIntentRequest, runErr
 	}
 }
 
-// tokenID 给链上留一个 token 的指纹,而不是 token 本体。
+// tokenID leaves a token fingerprint on the chain instead of the token itself.
 func tokenID(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:8])
 }
 
-// protoSteps 把内部步骤搬上 wire。
+// protoSteps moves internal steps onto the wire.
 func protoSteps(steps []rollback.Step) []*agentv1.RollbackStep {
 	out := make([]*agentv1.RollbackStep, 0, len(steps))
 	for _, s := range steps {
@@ -238,7 +238,7 @@ func protoSteps(steps []rollback.Step) []*agentv1.RollbackStep {
 	return out
 }
 
-// stepsFromProto 把 wire 上的步骤搬回内部形态。句柄由请求给(步骤本身不带)。
+// stepsFromProto moves wire steps back to the internal form. The handle comes from the request (steps carry no handle).
 func stepsFromProto(steps []*agentv1.RollbackStep, handle string) ([]rollback.Step, error) {
 	out := make([]rollback.Step, 0, len(steps))
 	for i, s := range steps {
@@ -260,7 +260,7 @@ func stepsFromProto(steps []*agentv1.RollbackStep, handle string) ([]rollback.St
 	return out, nil
 }
 
-// kindToProto 是内部步骤类型 → wire 枚举的唯一映射。
+// kindToProto is the only mapping from internal step kind → wire enum.
 func kindToProto(k rollback.StepKind) agentv1.RollbackStepKind {
 	switch k {
 	case rollback.StepNativeUndo:
@@ -275,8 +275,8 @@ func kindToProto(k rollback.StepKind) agentv1.RollbackStepKind {
 	return agentv1.RollbackStepKind_ROLLBACK_STEP_KIND_UNSPECIFIED
 }
 
-// kindFromProto 是 wire 枚举 → 内部步骤类型。认不出的枚举一律拒绝
-// (fail-closed,不猜)。
+// kindFromProto maps wire enum → internal step kind. Unknown enums are always refused
+// (fail-closed, no guessing).
 func kindFromProto(k agentv1.RollbackStepKind) (rollback.StepKind, error) {
 	switch k {
 	case agentv1.RollbackStepKind_ROLLBACK_STEP_KIND_NATIVE_UNDO:

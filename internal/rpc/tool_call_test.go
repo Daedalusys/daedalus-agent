@@ -17,7 +17,7 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/toolcall"
 )
 
-// toolStubSession 是 Caller 下游的假插件会话,只回预置结果。
+// toolStubSession is the fake plugin session downstream of Caller; it only returns canned results.
 type toolStubSession struct {
 	tools  []toolcall.ToolInfo
 	result toolcall.ToolResult
@@ -43,11 +43,11 @@ func (s *toolStubSession) Close() error {
 	return nil
 }
 
-// toolStubDialer 把插件 id 记下来;failPlugins 里的插件 dial 失败。
+// toolStubDialer records the plugin id; plugins in failPlugins fail to dial.
 type toolStubDialer struct {
 	session *toolStubSession
 	err     error
-	// failPlugins 是 dial 失败的插件 id 集合,用来模拟部分插件起不来。
+	// failPlugins is the set of plugin ids whose dial fails, used to simulate some plugins failing to start.
 	failPlugins map[string]bool
 
 	gotPlugin string
@@ -72,13 +72,13 @@ func remotePolicy(pluginID string, tools ...string) toolcall.Policy {
 	return toolcall.Policy{RemoteTools: map[string]map[string]struct{}{pluginID: set}}
 }
 
-// startToolRig 起一个注入了 ToolCaller 的 rig。
+// startToolRig starts a rig with an injected ToolCaller.
 func startToolRig(t *testing.T, pol toolcall.Policy, dialer toolcall.Dialer) *testRig {
 	t.Helper()
 	return startToolCallerRig(t, &toolcall.Caller{Policy: pol, Dialer: dialer})
 }
 
-// startToolCallerRig 起一个注入了指定 Caller 的 rig。
+// startToolCallerRig starts a rig with the specified Caller injected.
 func startToolCallerRig(t *testing.T, caller *toolcall.Caller) *testRig {
 	t.Helper()
 	return startTestServerFull(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_RSYNC_TARGET, nil,
@@ -87,8 +87,8 @@ func startToolCallerRig(t *testing.T, caller *toolcall.Caller) *testRig {
 		})
 }
 
-// findAudit 在审计链里找第一条 tool 相同、outcome 以 want 开头的记录。
-// outcome 带前缀匹配:既有词表里失败结局都带 ": <detail>"。
+// findAudit finds the first audit record in the chain with the same tool and an outcome prefixed by want.
+// Outcome matching is prefix-based: in the existing vocabulary failure outcomes carry ": <detail>".
 func findAudit(t *testing.T, chain *audit.Local, tool, want string) (audit.Record, bool) {
 	t.Helper()
 	records, _, err := chain.Since(0)
@@ -173,7 +173,7 @@ func TestCallTool_PermissionDeniedForWriteToolEvenIfAllowlisted(t *testing.T) {
 }
 
 func TestCallTool_PermissionDeniedWhenToolNotExposed(t *testing.T) {
-	// 白名单里有,但插件当前没有暴露这个工具:与「写工具」必须是不同 reason。
+	// In the allowlist, but the plugin currently does not expose this tool: must yield a different reason from "write tool".
 	dialer := &toolStubDialer{session: &toolStubSession{tools: []toolcall.ToolInfo{
 		{Name: "read_file", ReadOnly: true},
 	}}}
@@ -199,7 +199,7 @@ func TestCallTool_PermissionDeniedWhenToolNotExposed(t *testing.T) {
 }
 
 func TestCallTool_FailedPreconditionWhenPolicyUnavailable(t *testing.T) {
-	// 策略文件读不到 = fail-closed,不能用旧快照继续放行。
+	// Unreadable policy file = fail-closed; must not keep allowing based on an old snapshot.
 	caller := &toolcall.Caller{PolicyPath: t.TempDir() + "/missing.toml"}
 	rig := startToolCallerRig(t, caller)
 	defer rig.Cleanup()
@@ -324,7 +324,7 @@ func TestListTools_ReturnsEmptyWhenNoRemoteSurface(t *testing.T) {
 	if len(resp.GetTools()) != 0 {
 		t.Errorf("tools = %v, want 空", resp.GetTools())
 	}
-	// RPC 成功,审计就不能记成拒绝事件。
+	// The RPC succeeds, so audit must not record a refusal event.
 	record, ok := findAudit(t, rig.Audit, "tool_call_list_tools", "ok")
 	if !ok {
 		t.Fatal("无远程面时 ListTools 必须落 ok 审计")

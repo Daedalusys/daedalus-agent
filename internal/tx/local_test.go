@@ -99,7 +99,7 @@ func (s *txSpyApply) Fn(ctx context.Context, intent *agentv1.ApplyIntentRequest)
 // and IntentId="intent-001" is arbitrary but stable so log
 // assertions can match on string literals.
 //
-// package 没有回滚点:这些用例走的是"不快照、不还原"的分支。
+// package has no rollback point: these cases exercise the "no snapshot, no restore" branch.
 func sampleIntent() *agentv1.ApplyIntentRequest {
 	return &agentv1.ApplyIntentRequest{
 		IntentId:  "intent-001",
@@ -110,8 +110,8 @@ func sampleIntent() *agentv1.ApplyIntentRequest {
 	}
 }
 
-// fileIntent 是"有回滚点"的 intent:目标是一个真实存在的普通文件,
-// 这样快照源就是被改路径本体,而不是 dataDir 下的暂存目录。
+// fileIntent is an intent with a rollback point: the target is a real existing regular file,
+// so the snapshot source is the modified path itself rather than a staging dir under dataDir.
 func fileIntent(t *testing.T, id string) *agentv1.ApplyIntentRequest {
 	t.Helper()
 	target := filepath.Join(t.TempDir(), "app.conf")
@@ -317,8 +317,8 @@ func TestLocal_NilAuditSeq_UsesPrivateCounter(t *testing.T) {
 }
 
 // TestLocal_PathsBuildFromDataDir verifies the snapshot-path convention
-// used by Run: <dataDir>/snapshots/<intent_id>.snap。快照源不再由 tx
-// 拼——它就是 intent.Target 本体,由 file 用例单独断。
+// used by Run: <dataDir>/snapshots/<intent_id>.snap. The snapshot source is no longer assembled by tx
+// — it is intent.Target itself, asserted separately by the file cases.
 func TestLocal_PathsBuildFromDataDir(t *testing.T) {
 	backend := &txMockBackend{}
 	apply := &txSpyApply{}
@@ -334,8 +334,8 @@ func TestLocal_PathsBuildFromDataDir(t *testing.T) {
 	}
 }
 
-// 无回滚点的 kind 不得拍快照,也不得在失败后假装还原。错误文案必须
-// 说明真实原因,且不能出现 "rolled back"。
+// Kinds with no rollback point must not snapshot and must not pretend to restore after failure. The error message must
+// state the real reason and must not contain "rolled back".
 func TestLocal_Run_NonFileKind_NoSnapshotNoRestore(t *testing.T) {
 	backend := &txMockBackend{}
 	apply := &txSpyApply{err: errors.New("boom")}
@@ -358,8 +358,8 @@ func TestLocal_Run_NonFileKind_NoSnapshotNoRestore(t *testing.T) {
 	}
 }
 
-// file kind 的快照源必须是被改路径本体,而不是 dataDir 下的暂存目录;
-// apply 失败后要把这份副本还原回去,并在文案里点名路径。
+// For file kind the snapshot source must be the modified path itself, not a staging dir under dataDir;
+// on apply failure this copy must be restored and the message must name the path.
 func TestLocal_Run_FileKind_SnapshotsTargetAndRestores(t *testing.T) {
 	backend := &txMockBackend{}
 	apply := &txSpyApply{err: errors.New("boom")}
@@ -387,8 +387,8 @@ func TestLocal_Run_FileKind_SnapshotsTargetAndRestores(t *testing.T) {
 	}
 }
 
-// PointNone 的 intent 不得调用 CreateSnapshot:package / service / 表外
-// kind 都改的是宿主状态,文件级副本救不了,拍了只会给"已回滚"提供口径。
+// PointNone intents must not call CreateSnapshot: package / service / unknown
+// kinds all change host state; file-level copies cannot save them, and snapshotting would only provide cover for "rolled back".
 func TestLocal_PointNoneNeverCallsCreateSnapshot(t *testing.T) {
 	for _, kind := range []string{"package", "service", "unknown.kind"} {
 		t.Run(kind, func(t *testing.T) {
@@ -410,7 +410,7 @@ func TestLocal_PointNoneNeverCallsCreateSnapshot(t *testing.T) {
 	}
 }
 
-// PointFile 的快照源必须是被改路径本体。
+// The snapshot source for PointFile must be the modified path itself.
 func TestLocal_PointFileUsesIntentTargetAsSource(t *testing.T) {
 	backend := &txMockBackend{}
 	tx := New(backend, (&txSpyApply{}).Fn, t.TempDir(), nil, nil)
@@ -597,8 +597,8 @@ func TestLocal_NilAuditSkipsEmission(t *testing.T) {
 	}
 }
 
-// 解析不出快照路径时要留审计痕:tx 的约定是"每个终局都进链",这条新的
-// 早退分支也不能例外。
+// Failure to resolve snapshot paths must leave an audit trace: tx's convention is "every terminal outcome goes on the chain", and this new
+// early-return branch is no exception.
 func TestLocal_AuditEmitsOnSnapshotPathResolutionFailure(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
@@ -638,7 +638,7 @@ func TestLocal_AuditEmitsOnSnapshotPathResolutionFailure(t *testing.T) {
 	}
 }
 
-// 成功路径把执行器给的句柄原样带回控制面。
+// The success path returns the executor's handle to the control plane verbatim.
 func TestLocal_SuccessCarriesRollbackHandle(t *testing.T) {
 	apply := &txSpyApply{handle: "dnf-history:42"}
 	tx := New(nil, apply.Fn, t.TempDir(), nil, nil)
@@ -657,15 +657,15 @@ func TestLocal_SuccessCarriesRollbackHandle(t *testing.T) {
 	}
 }
 
-// 空句柄不改变 apply 结局,但链上必须单独留一笔:否则事后分不清
-// 「这个 kind 本来就没有句柄」与「句柄没抓到」。
+// An empty handle does not change the apply outcome, but the chain must record it separately: otherwise later
+// it is impossible to distinguish "this kind never had a handle" from "the handle was not captured".
 func TestLocal_HandleUnavailableIsRecordedOnChain(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)
 	if err != nil {
 		t.Fatalf("audit.New: %v", err)
 	}
-	apply := &txSpyApply{} // 空句柄:模拟捕获失败
+	apply := &txSpyApply{} // empty handle: simulate capture failure
 	tx := New(nil, apply.Fn, dir, nil, auditLog)
 
 	resp, err := tx.Run(context.Background(), &agentv1.ApplyIntentRequest{
@@ -702,7 +702,7 @@ func TestLocal_HandleUnavailableIsRecordedOnChain(t *testing.T) {
 	}
 }
 
-// file 没有句柄是常态,不该写 rollback_handle_unavailable 噪声。
+// file having no handle is normal; must not write rollback_handle_unavailable noise.
 func TestLocal_FileKindDoesNotRecordHandleUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	auditLog, err := audit.New(dir)

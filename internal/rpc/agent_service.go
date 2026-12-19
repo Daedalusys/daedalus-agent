@@ -1,11 +1,11 @@
-// agent_service.go 组装 agentService,并放置各 RPC 共用的助手。
+// agent_service.go assembles agentService and holds helpers shared across RPCs.
 //
-// 每条 RPC 的 handler 各占一个文件(register / heartbeat / apply_intent /
-// snapshot_request / report_status / rollback_intent / tool_call);本文件
-// 只做结构体组合与共享逻辑。
+// Each RPC handler lives in its own file (register / heartbeat / apply_intent /
+// snapshot_request / report_status / rollback_intent / tool_call); this file
+// only composes the struct and shared logic.
 //
-// 内嵌 UnimplementedAgentServiceServer 让 proto 增长时编译不破,但新增 RPC
-// 会静默返回 codes.Unimplemented —— 必须自己落实现并加测试。
+// Embedding UnimplementedAgentServiceServer keeps compilation working as the proto grows, but new RPCs
+// silently return codes.Unimplemented — they must be implemented here and covered by tests.
 package rpc
 
 import (
@@ -44,107 +44,107 @@ import (
 // if the control plane flags false-positive dead nodes.
 const heartbeatIntervalSeconds = 30
 
-// agentService 是 agentv1.AgentServiceServer 的生产实现。每条 RPC 都有
-// 自己的 handler 文件;内嵌桩只负责让 proto 增长时编译不破,不提供任何
-// 真实行为。
+// agentService is the production implementation of agentv1.AgentServiceServer. Each RPC has
+// its own handler file; the embedded stub only keeps compilation working as the proto grows
+// and provides no real behaviour.
 //
-// 并发:agentService 的可变状态(nodeID、pending)由 mu 保护。nodeID 在
-// Register 时写一次、之后只读;pending 在每次 ApplyIntent 前后成对变更。
-// 其余依赖(cfg / certInfo / snapshot)都在构造期设定、之后不再改;
-// snapshot.Detector 自己的缓存另有互斥保护。
+// Concurrency: agentService's mutable state (nodeID, pending) is protected by mu. nodeID is
+// written once during Register and read-only afterwards; pending is mutated in pairs around
+// each ApplyIntent. Other dependencies (cfg / certInfo / snapshot) are set at construction and
+// never mutated afterwards; snapshot.Detector's own cache has separate mutex protection.
 type agentService struct {
 	agentv1.UnimplementedAgentServiceServer
 
-	mu sync.Mutex // 保护 nodeID(首次 Register 时写入一次)与 pending
+	mu sync.Mutex // protects nodeID (written once by the first Register) and pending
 
-	// cfg 是守护进程的运行配置(agent_id、证书路径等)。Register handler 从
-	// 这里读 agent_id 与 PolicyPath:PolicyPath 要落盘读一遍算 policy_hash;
-	// cfg 里的证书路径由 main() 消费来构造 TLS 配置。
+	// cfg is the daemon's runtime configuration (agent_id, cert paths, etc.). The Register handler reads
+	// agent_id and PolicyPath from here: PolicyPath is read from disk to compute policy_hash;
+	// main() consumes the cert paths in cfg to build the TLS config.
 	cfg *config.Config
 
-	// certInfo 带证书的 NotAfter 与 SHA-256 指纹,供 Register 响应使用。
-	// nil 可接受(不关心证书元信息的测试):此时 Register 回
-	// CertValidUntilUnix=0 与空指纹,proto 允许这种形态。
+	// certInfo carries the cert's NotAfter and SHA-256 fingerprint for the Register response.
+	// nil is acceptable (tests that do not care about cert metadata): Register then returns
+	// CertValidUntilUnix=0 and an empty fingerprint, a shape the proto permits.
 	certInfo *cert.Info
 
-	// snapshot 是节点的快照能力探测器。Register 读它;ApplyIntent 用它选
-	// 回滚后端。SnapshotRequest 不用它(请求不带目标路径,一律拒绝)。
+	// snapshot is the node's snapshot capability detector. Register reads it; ApplyIntent uses
+	// it to select a rollback backend. SnapshotRequest does not use it (requests carry no target path and are always refused).
 	snapshot *snapshot.Detector
 
-	// auditSeq 是进程内单调递增的审计序号。ApplyIntent 经事务状态机在每次
-	// 结局时推进它。只有不走到 ApplyIntent 的测试才允许传 nil,构造器会
-	// 分配私有计数器。
+	// auditSeq is the in-process monotonically increasing audit sequence number. ApplyIntent advances
+	// it via the transaction state machine on each outcome. Only tests that never reach ApplyIntent
+	// may pass nil; the constructor allocates a private counter then.
 	auditSeq *atomic.Uint64
 
-	// audit 是进程级哈希链审计日志。ReportStatus 从它取事件;事务在每次
-	// ApplyIntent 结局时写入成功 / 失败事件。不跑 ReportStatus /
-	// ApplyIntent 的测试允许传 nil,此时 report_status handler 返回空响应
-	// (即「还没有审计」的既有线格式)。
+	// audit is the per-process hash-chained audit log. ReportStatus reads events from it; the
+	// transaction writes success / failure events on each ApplyIntent outcome. Tests that do not
+	// run ReportStatus / ApplyIntent may pass nil; report_status then returns an empty response
+	// (the existing wire shape for "no audit yet").
 	audit *audit.Local
 
-	// backend 是每次 RPC 选回滚后端时的可选覆盖。非 nil 时 ApplyIntent
-	// 直接用它(跳过 SelectBackend)。生产留 nil;测试注入假后端,让 handler
-	// 走通状态机而不碰宿主。
+	// backend optionally overrides rollback backend selection per RPC. When non-nil, ApplyIntent
+	// uses it directly (skipping SelectBackend). Production leaves it nil; tests inject a fake
+	// backend so the handler runs the state machine without touching the host.
 	backend rollback.Backend
 
-	// txFactory 非 nil 时用来替代 tx.New 构造每次 ApplyIntent 的事务;
-	// nil 表示走生产默认(tx.New + internal/exec 的真实执行器)。
+	// When txFactory is non-nil it replaces tx.New for constructing each ApplyIntent transaction;
+	// nil means the production default (tx.New + internal/exec's real executor).
 	txFactory TxFactory
 
-	// rollbackTokens 签发 / 校验回滚的 approve token。nil 表示回滚通道未
-	// 装配(dataDir 不可用时),RollbackIntent 一律 REFUSED。
+	// rollbackTokens issues / verifies rollback approve tokens. nil means the rollback channel is
+	// not armed (dataDir unavailable), so RollbackIntent is always REFUSED.
 	rollbackTokens *rollback.TokenManager
 
-	// rollbackRunner 执行回滚步骤。接口化是为了让 PLAN 用例能断言"一条
-	// 命令都没执行"。
+	// rollbackRunner executes rollback steps. It is an interface so PLAN tests can assert
+	// "not a single command ran".
 	rollbackRunner RollbackRunner
 
-	// nodeID 是控制面分配的节点标识。首次 Register 成功后写一次,此后在进程
-	// 生命周期内不变。Heartbeat handler 拒绝 node_id 不匹配的请求,避免陈旧
-	// 客户端驱动旧注册。
+	// nodeID is the node identifier assigned by the control plane. It is written once after the first
+	// successful Register and stays unchanged for the process lifetime. The Heartbeat handler rejects
+	// requests with mismatched node_id so stale clients cannot drive old registrations.
 	nodeID string
 
-	// toolCaller 是节点侧只读工具调用面。nil 表示未配置:ListTools
-	// 返回空工具集,CallTool 一律 FailedPrecondition。
+	// toolCaller is the node-side read-only tool-call surface. nil means not configured: ListTools
+	// returns an empty tool set and CallTool always returns FailedPrecondition.
 	toolCaller *toolcall.Caller
 
-	// pending 按 intent_id 记"已受理但未完成"的 ApplyIntent 次数。
-	// Heartbeat 把它的总和回报成 pending_intents,让控制面看到真实的
-	// 在途工作量,而不是硬编码的 0。由 mu 保护。
+	// pending counts accepted-but-unfinished ApplyIntent calls per intent_id.
+	// Heartbeat reports its sum as pending_intents so the control plane sees real
+	// in-flight work instead of a hardcoded 0. Protected by mu.
 	//
-	// 用引用计数而不是集合:控制面把同一 intent_id 并发投递两次时,先结束
-	// 的那次不能把仍在跑的那次一起抹掉(否则计数会少报)。
+	// Use a reference count rather than a set: when the control plane delivers the same intent_id
+	// twice concurrently, the first to finish must not erase the one still running (otherwise the count under-reports).
 	pending map[string]int
 
-	// startedAt 是服务构造时的墙钟时间。目前只作信息保留(将来的健康检查
-	// RPC 可以据此暴露 uptime),尚未对外。
+	// startedAt is the wall-clock time when the service was constructed. Kept for information only
+	// (a future health RPC can expose uptime from it); not exposed yet.
 	startedAt time.Time
 }
 
-// 编译期断言:*agentService 满足 agentv1.AgentServiceServer。
+// Compile-time assertion: *agentService satisfies agentv1.AgentServiceServer.
 //
-// 它**不**能发现 proto 新增方法:内嵌的 UnimplementedAgentServiceServer
-// 已经满足新方法,编译照常通过,节点在运行时对未实现的方法静默回
-// codes.Unimplemented。新增 RPC 必须自己补 handler 与测试 —— 这里只
-// 兜「接口本身被改签名」这一类编译期错误。
+// It does **not** catch newly added proto methods: the embedded UnimplementedAgentServiceServer
+// already satisfies them, so compilation still passes and the node silently returns codes.Unimplemented
+// for unimplemented methods at runtime. New RPCs must add their own handler and test — this only
+// guards compile-time errors such as the interface signature changing.
 var _ agentv1.AgentServiceServer = (*agentService)(nil)
 
-// RollbackRunner 执行一份回滚计划。
+// RollbackRunner executes a rollback plan.
 //
-// 接口化(而不是直接用 *rollback.StepRunner)是为了让测试能注入一个只
-// 记账、不碰宿主的实现 —— PLAN 用例要断言"一步都没执行"。
+// It is an interface (rather than *rollback.StepRunner directly) so tests can inject an implementation
+// that only records calls without touching the host — PLAN tests must assert "not a single step executed".
 type RollbackRunner interface {
 	Run(ctx context.Context, steps []rollback.Step) error
 }
 
-// rollbackKeyFile 是 approve token 的 HMAC key 的落盘名(在 dataDir 下)。
+// rollbackKeyFile is the on-disk filename (under dataDir) of the approve token HMAC key.
 const rollbackKeyFile = "rollback_token.key"
 
-// loadOrCreateRollbackKey 读 <dataDir>/rollback_token.key;不存在就生成
-// 32 字节随机并以 0600 落盘。
+// loadOrCreateRollbackKey reads <dataDir>/rollback_token.key; if missing it generates 32 random
+// bytes and writes them with mode 0600.
 //
-// 权限必须是 0600:这把 key 是回滚通道的根 —— 拿到它就能给自己签 approve
-// token。
+// The mode must be 0600: this key is the root of the rollback channel — anyone who has it can sign
+// approve tokens for themselves.
 func loadOrCreateRollbackKey(dataDir string) ([]byte, error) {
 	path := filepath.Join(dataDir, rollbackKeyFile)
 	b, err := os.ReadFile(path)
@@ -171,12 +171,12 @@ func loadOrCreateRollbackKey(dataDir string) ([]byte, error) {
 	return key, nil
 }
 
-// initRollbackTokens 装配回滚通道的 token 管理器。
+// initRollbackTokens arms the rollback channel's token manager.
 //
-// dataDir 为空时只把通道标成未启用(handler 一律 REFUSED),不拒绝启动:生产
-// 配置校验已经要求 data_dir,走到这里的空值只可能来自绕过校验的测试。key 文件
-// 的读写失败仍然让启动失败 —— 那是真实的 I/O 故障,悄悄降级成"永远 REFUSED"
-// 的回滚通道比启动报错更难被发现。
+// An empty dataDir only marks the channel as not armed (handler always REFUSED) without refusing startup:
+// production config validation already requires data_dir, so an empty value here can only come from tests
+// bypassing validation. Key file I/O failures still fail startup — that is a real I/O fault, and a rollback channel
+// silently degrading into "always REFUSED" is harder to notice than a startup error.
 func (s *agentService) initRollbackTokens() error {
 	if s.cfg == nil || s.cfg.DataDir == "" {
 		return nil
@@ -189,17 +189,17 @@ func (s *agentService) initRollbackTokens() error {
 	return nil
 }
 
-// newAgentService 用注入的依赖构造 agentService。main() 与测试的 rig
-// 都走这里;所有可选依赖都用零值表达「未配置」。
+// newAgentService constructs agentService from injected dependencies. Both main() and tests' rigs
+// go through here; all optional dependencies express "not configured" as zero values.
 //
-// 参数语义:
-//   - auditSeq 由事务在每次 ApplyIntent 结局时推进;nil 时分配私有计数器。
-//   - backend 非 nil 时覆盖 ApplyIntent 的回滚后端选择(测试注入用)。
-//   - txFactory 非 nil 时替代 tx.New 构造事务;生产传 nil 走真实执行器。
-//   - auditLog 是进程级哈希链;nil 时 ReportStatus 返回空、事务不落链。
-//   - toolCaller 是只读工具调用面;nil 表示节点没有远程面。
+// Parameter semantics:
+//   - auditSeq is advanced by the transaction on each ApplyIntent outcome; nil allocates a private counter.
+//   - non-nil backend overrides ApplyIntent's rollback backend selection (used by tests).
+//   - non-nil txFactory replaces tx.New for constructing transactions; production passes nil for the real executor.
+//   - auditLog is the per-process hash chain; nil makes ReportStatus return empty and transactions skip the chain.
+//   - toolCaller is the read-only tool-call surface; nil means the node has no remote surface.
 //
-// startedAt 在构造时记下,uptime 从构造开始算(与实际监听只差 bind 时间)。
+// startedAt is recorded at construction; uptime counts from construction (differs from actual listen time only by bind time).
 func newAgentService(cfg *config.Config, certInfo *cert.Info, det *snapshot.Detector, auditSeq *atomic.Uint64, backend rollback.Backend, txFactory TxFactory, auditLog *audit.Local, toolCaller *toolcall.Caller) *agentService {
 	if auditSeq == nil {
 		auditSeq = new(atomic.Uint64)
@@ -219,9 +219,9 @@ func newAgentService(cfg *config.Config, certInfo *cert.Info, det *snapshot.Dete
 	}
 }
 
-// beginIntent / endIntent / pendingIntentCount 维护"已受理但未完成"的
-// intent 计数。ApplyIntent 在事务前后成对调用,因此这个数反映的是**在途**
-// 工作量,不是历史累计。
+// beginIntent / endIntent / pendingIntentCount maintain the "accepted but unfinished" intent count.
+// ApplyIntent calls them in pairs around the transaction, so this number reflects **in-flight**
+// work, not historical totals.
 func (s *agentService) beginIntent(intentID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -261,10 +261,10 @@ func (s *agentService) pendingIntentCount() int {
 // the agent selects via rollback.SelectBackend based on the
 // live detector capability.
 //
-// 回滚点形态由调用方传入(PointForIntent 已在 handler 里算过),宿主能力才
-// 从 detector 取:PointFile / PointTree 恒走内建后端,能力只在 PointVolume
-// 时参与选择。tree 后端要靠 cfg.DataDir 定位快照集合,所以走带数据目录的
-// SelectBackendFor。
+// The rollback point shape is passed in by the caller (PointForIntent is already computed in the handler);
+// host capability is read from the detector: PointFile / PointTree always use built-in backends, and
+// capability only participates in selection for PointVolume. The tree backend needs cfg.DataDir to locate
+// the snapshot set, so it goes through SelectBackendFor with the data directory.
 func (s *agentService) selectedBackend(point rollback.Point) (rollback.Backend, error) {
 	if s.backend != nil {
 		return s.backend, nil
@@ -272,15 +272,15 @@ func (s *agentService) selectedBackend(point rollback.Point) (rollback.Backend, 
 	return rollback.SelectBackendFor(point, s.snapshot.Capability(), s.cfg.DataDir)
 }
 
-// buildTx 构造每次 ApplyIntent 的事务:测试注入的 txFactory 优先,否则走
-// 生产默认(tx.New + internal/exec 分派器)。传入的 backend 与 auditSeq
-// 原样转发给事务。
+// buildTx constructs each ApplyIntent transaction: a test-injected txFactory wins, otherwise the
+// production default (tx.New + internal/exec dispatcher). The given backend and auditSeq are
+// forwarded to the transaction verbatim.
 //
-// opts 只对生产默认路径生效:txFactory 是测试替身,替身要不要支持目录
-// 快照由测试自己决定。
+// opts only take effect on the production default path: txFactory is a test stand-in, and whether it
+// supports directory snapshots is up to the test itself.
 //
-// 同时转发进程级哈希链审计日志(与 report_status.go 共用):
-// tx.Local 在每次 ApplyIntent 结局往链上写 success / failure 事件。
+// Also forwards the per-process hash-chain audit log (shared with report_status.go):
+// tx.Local writes success / failure events to the chain on each ApplyIntent outcome.
 func (s *agentService) buildTx(backend rollback.Backend, opts ...tx.Option) tx.Tx {
 	if s.txFactory != nil {
 		return s.txFactory(backend, s.cfg.DataDir, s.auditSeq, s.audit)

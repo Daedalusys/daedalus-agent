@@ -2,7 +2,7 @@
 //
 // Wire-protocol role:
 //
-//   - 审计事件回报;agent 完成本地事务后批量推
+//   - audit event reporting; the agent pushes batches after finishing local transactions
 //
 // Behaviour (T7 replaces T5 stub):
 //

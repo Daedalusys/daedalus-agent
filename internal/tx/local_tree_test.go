@@ -15,8 +15,8 @@ import (
 // Tests for the PathSetBackend branch: a backend that records per-path-set
 // snapshot and restore calls, so each test can tell which branch the tx took.
 
-// txPathSetBackend 是"一次留一组路径"的后端替身:它同时实现单路径 Backend
-// 与 PathSetBackend,两个分支各自计数,断言时能看出 tx 走了哪条路。
+// txPathSetBackend is a backend stand-in that snapshots a set of paths at once: it implements both
+// single-path Backend and PathSetBackend, counting each branch separately so assertions can see which path tx took.
 type txPathSetBackend struct {
 	mu sync.Mutex
 
@@ -74,7 +74,7 @@ func (m *txPathSetBackend) RecordPostState(snapshotPath string, paths []string) 
 	return nil
 }
 
-// treeIntent 是目录级 file intent:target 是目录根,spec 点名子路径。
+// treeIntent is a directory-level file intent: target is the directory root and spec names a subpath.
 func treeIntent(t *testing.T, id string) *agentv1.ApplyIntentRequest {
 	t.Helper()
 	target := t.TempDir()
@@ -90,7 +90,7 @@ func treeIntent(t *testing.T, id string) *agentv1.ApplyIntentRequest {
 	}
 }
 
-// 目录级 intent 走快照集分支:单路径后端不被调用,路径来自注入的选项。
+// Directory-level intents use the snapshot-set branch: the single-path backend is not called, and paths come from the injected option.
 func TestTx_SnapshotSetUsedForTree(t *testing.T) {
 	backend := &txPathSetBackend{}
 	apply := &txSpyApply{}
@@ -121,7 +121,7 @@ func TestTx_SnapshotSetUsedForTree(t *testing.T) {
 	}
 }
 
-// 快照失败时一个文件都不能写:内容与 mtime 都不动。
+// Snapshot failure writes no files at all: content and mtime stay untouched.
 func TestTx_SnapshotFailureWritesNothing(t *testing.T) {
 	backend := &txPathSetBackend{createSetErr: errors.New("simulated no space left on device")}
 	apply := &txSpyApply{}
@@ -163,7 +163,7 @@ func TestTx_SnapshotFailureWritesNothing(t *testing.T) {
 	}
 }
 
-// apply 成功后要记下写后状态:还原前的冲突检测靠它。
+// After a successful apply, the post-apply state must be recorded: conflict detection before restore relies on it.
 func TestTx_PostStateRecordedOnSuccess(t *testing.T) {
 	backend := &txPathSetBackend{}
 	apply := &txSpyApply{}
@@ -184,7 +184,7 @@ func TestTx_PostStateRecordedOnSuccess(t *testing.T) {
 	}
 }
 
-// apply 失败时按快照集还原,不是按单路径还原。
+// On apply failure, restore via the snapshot set, not the single-path restore.
 func TestTx_RestoreSetUsedOnFailure(t *testing.T) {
 	backend := &txPathSetBackend{}
 	apply := &txSpyApply{err: errors.New("apply blew up")}
@@ -209,8 +209,8 @@ func TestTx_RestoreSetUsedOnFailure(t *testing.T) {
 	}
 }
 
-// 旧 spec 的单文件路径逐字不变:仍然一次 CreateSnapshot,快照文件仍是
-// <dataDir>/snapshots/<intent_id>.snap。
+// Legacy single-file spec paths are unchanged byte-for-byte: still one CreateSnapshot, and the snapshot file is still
+// <dataDir>/snapshots/<intent_id>.snap.
 func TestTx_DefaultSinglePathUnchanged(t *testing.T) {
 	backend := &txMockBackend{}
 	apply := &txSpyApply{}
@@ -229,8 +229,8 @@ func TestTx_DefaultSinglePathUnchanged(t *testing.T) {
 	}
 }
 
-// 目录级 intent 没有注入路径列表时 fail-closed:宁可不写,也不能拿
-// "整个目录当一个文件"去快照。
+// Directory-level intent without an injected path list fails closed: better to write nothing than snapshot
+// "the whole directory as one file".
 func TestTx_TreeWithoutPathsFailsClosed(t *testing.T) {
 	backend := &txPathSetBackend{}
 	apply := &txSpyApply{}

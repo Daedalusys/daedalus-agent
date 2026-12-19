@@ -53,9 +53,9 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/tx"
 )
 
-// cannedTx 是只回一条固定响应的事务 fake。准入相关的用例不关心事务内部
-// 怎么跑,只关心 handler 有没有把 intent 送进事务 —— 用真的 exec.Apply
-// 会去跑测试机上的包管理器。
+// cannedTx is a transaction fake that returns one fixed response. Admission-related tests do not care how
+// the transaction runs internally, only whether the handler sent the intent into the transaction — using real
+// exec.Apply would invoke the test machine's package manager.
 type cannedTx struct {
 	onRun func(context.Context, *agentv1.ApplyIntentRequest) (*agentv1.ApplyIntentResponse, error)
 }
@@ -64,7 +64,7 @@ func (c cannedTx) Run(ctx context.Context, req *agentv1.ApplyIntentRequest) (*ag
 	return c.onRun(ctx, req)
 }
 
-// successTxFactory 返回一个恒 SUCCESS 的事务,并把收到的 intent 记进 got。
+// successTxFactory returns a transaction that always succeeds and records the received intent into got.
 func successTxFactory(got **agentv1.ApplyIntentRequest) rpc.TxFactory {
 	return func(rollback.Backend, string, *atomic.Uint64, *audit.Local) tx.Tx {
 		return cannedTx{onRun: func(_ context.Context, req *agentv1.ApplyIntentRequest) (*agentv1.ApplyIntentResponse, error) {
@@ -89,7 +89,7 @@ type testRig struct {
 	Conn    *grpc.ClientConn
 	Client  agentv1.AgentServiceClient
 	Backend *rigMockBackend
-	// Audit 是服务端实际写入的同一条链,测试可直接 Since / Verify。
+	// Audit is the same chain the server writes to; tests can call Since / Verify directly.
 	Audit   *audit.Local
 	Cleanup func()
 }
@@ -148,9 +148,9 @@ func startTestServerConfigured(t *testing.T, cap agentv1.SnapshotCapability, mut
 	return startTestServerFull(t, cap, mutate, nil)
 }
 
-// startTestServerWithTx 在标准 rig 上换掉 ApplyIntent 的事务构造,用来
-// 只验证准入 / 分派,不落真实执行器。回滚点用例既不希望跑包管理器,也不
-// 希望依赖 file 执行器是否已注册。
+// startTestServerWithTx swaps ApplyIntent's transaction constructor on the standard rig to verify
+// only admission / dispatch without hitting the real executor. Rollback-point tests neither want to run
+// the package manager nor depend on whether the file executor is registered.
 func startTestServerWithTx(t *testing.T, cap agentv1.SnapshotCapability, factory rpc.TxFactory) *testRig {
 	return startTestServerFull(t, cap, nil, func(d *rpc.ServiceDeps) { d.TxFactory = factory })
 }
@@ -446,12 +446,10 @@ func TestHeartbeat_AfterRegister_Acks(t *testing.T) {
 	}
 }
 
-// 高危 + 无回滚点(file)→ 放行。file 是唯一有回滚点的 kind。
-//
-// 高危 package/service 的准入在 internal/rpc/rollback_intent_test.go:它们的
-// 句柄要等 apply 之后才抓得到,所以判定落在事务之后(有句柄放行、空句柄拒绝)。
-// 低危 + 无回滚点 → 放行。低危变更没有还原手段也未必不能做:拒绝与否是
-// 风险问题,不是能力问题。
+// High-risk package/service admission lives in internal/rpc/rollback_intent_test.go: their handles are
+// only obtainable after apply, so the decision happens after the transaction (non-empty handle passes, empty handle refuses).
+// Low-risk + no rollback point → allowed. A low-risk change with no restoration means is not necessarily
+// forbidden: refusing or not is a risk question, not a capability question.
 func TestApplyIntent_LowRiskWithoutRollbackPoint_Allowed(t *testing.T) {
 	var got *agentv1.ApplyIntentRequest
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, successTxFactory(&got))
@@ -479,18 +477,18 @@ func TestApplyIntent_LowRiskWithoutRollbackPoint_Allowed(t *testing.T) {
 	}
 }
 
-// TestApplyIntent_LowRiskWithoutRollbackPoint_ProductionBackendPath 钉住**生产
-// 路径**:不注入 backend(`s.backend == nil`,handler 自己调 rollback.SelectBackend)
-// 时,低危 package 仍必须放行 —— 它根本不建快照,不该被"选不出后端"挡住。
+// TestApplyIntent_LowRiskWithoutRollbackPoint_ProductionBackendPath pins the **production
+// path**: with no backend injected (s.backend == nil, handler calls rollback.SelectBackend itself),
+// low-risk package must still be allowed — it creates no snapshot at all and must not be blocked by "no backend selected".
 //
-// 2026-11-12 真机回归(vma/AlmaLinux 9 + LVM 宿主):低危 package 被
-// `backend_unavailable: this kind has no rollback point` 拒。上面那条注入
-// backend 的用例短路了 selectedBackend,测不到这条。
+// 2026-11-12 real-machine regression (vma/AlmaLinux 9 + LVM host): low-risk package was
+// refused with `backend_unavailable: this kind has no rollback point`. The injected-backend case
+// above short-circuits selectedBackend and cannot catch this.
 func TestApplyIntent_LowRiskWithoutRollbackPoint_ProductionBackendPath(t *testing.T) {
 	var got *agentv1.ApplyIntentRequest
 	rig := startTestServerFull(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_LVM_SNAP, nil,
 		func(d *rpc.ServiceDeps) {
-			d.Backend = nil // 生产路径:让 handler 自己选后端
+			d.Backend = nil // production path: let the handler select the backend itself
 			d.TxFactory = successTxFactory(&got)
 		})
 	defer rig.Cleanup()
@@ -517,7 +515,7 @@ func TestApplyIntent_LowRiskWithoutRollbackPoint_ProductionBackendPath(t *testin
 	}
 }
 
-// 高危 + 有回滚点(file)→ 放行。file 是唯一有回滚点的 kind。
+// High-risk + rollback point (file) → allowed. file is the only kind with a rollback point.
 func TestApplyIntent_HighRiskWithRollbackPoint_Allowed(t *testing.T) {
 	var got *agentv1.ApplyIntentRequest
 	rig := startTestServerWithTx(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE, successTxFactory(&got))
@@ -546,8 +544,8 @@ func TestApplyIntent_HighRiskWithRollbackPoint_Allowed(t *testing.T) {
 	}
 }
 
-// 表外 kind → 拒绝(fail-closed)。不认识的 kind 既没有回滚点,也没有执行器,
-// 放行等于让控制面以为 agent 会做点什么。
+// Unknown kind → refused (fail-closed). An unknown kind has neither a rollback point nor an executor;
+// allowing it would make the control plane think the agent will do something.
 func TestApplyIntent_UnknownKind_Refused(t *testing.T) {
 	rig := startTestServerWithSnapshot(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE)
 	defer rig.Cleanup()
@@ -574,9 +572,9 @@ func TestApplyIntent_UnknownKind_Refused(t *testing.T) {
 	}
 }
 
-// SnapshotRequest 不再替调用方挑一个目录拍快照(请求不带目标路径),
-// 而请求本身只有 reason、没有目标路径 —— 无从决定拍谁,所以恒拒绝。
-// 结果不随宿主能力变化:装了 btrfs 也一样 FailedPrecondition。
+// SnapshotRequest no longer picks a directory to snapshot for the caller (the request carries no target path),
+// and the request itself only has reason with no target path — no way to decide what to snapshot, so it always refuses.
+// The result does not vary with host capability: FailedPrecondition even with btrfs installed.
 func TestSnapshotRequest_RefusedRegardlessOfCapability(t *testing.T) {
 	for _, cap := range []agentv1.SnapshotCapability{
 		agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE,
@@ -603,9 +601,9 @@ func TestSnapshotRequest_RefusedRegardlessOfCapability(t *testing.T) {
 	}
 }
 
-// file kind 端到端:ApplyIntent → tx.New(真实 exec.Apply)→ fileExecutor,
-// 内容落到目标文件。准入只认 file / package / service,测试专用 kind 进
-// 不来,所以这条接线用真实执行器覆盖。
+// file kind end-to-end: ApplyIntent → tx.New (real exec.Apply) → fileExecutor,
+// content lands in the target file. Admission only recognizes file / package / service, so test-only kinds cannot
+// enter; this wiring is covered with the real executor.
 func TestApplyIntent_FileKind_DispatchesToFileExecutor(t *testing.T) {
 	rig := startTestServerWithSnapshot(t, agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE)
 	defer rig.Cleanup()
