@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// 旧 spec(只有 content)必须继续被认出来:判不出"是不是旧形态"就会把
-// 既有调用方全部当成目录 spec 处理。
+// Legacy specs (only content) must still be recognized: failing to tell
+// "is this legacy" would treat every existing caller as a directory spec.
 func TestParse_LegacyContent(t *testing.T) {
 	spec, err := Parse(`{"content":"hello"}`)
 	if err != nil {
@@ -26,7 +26,7 @@ func TestParse_LegacyContent(t *testing.T) {
 	}
 }
 
-// 目录形态:两条 entry,write 与 repoint 各一。
+// Directory form: two entries, one write and one repoint.
 func TestParse_Entries(t *testing.T) {
 	raw := `{"entries":[` +
 		`{"path":"conf.d/a.conf","op":"write","content":"A"},` +
@@ -50,8 +50,9 @@ func TestParse_Entries(t *testing.T) {
 	}
 }
 
-// 键名拼错必须拒:content 写成 contents,若被忽略就会写出一个空文件,
-// 而控制面以为内容已经落盘。
+// Misspelled keys must be rejected: if content were written as contents and
+// ignored, an empty file would be written while the control plane thinks the
+// content landed.
 func TestParse_RejectsUnknownField(t *testing.T) {
 	if _, err := Parse(`{"contents":"x"}`); err == nil {
 		t.Fatal("未知顶层键应被拒绝")
@@ -61,15 +62,15 @@ func TestParse_RejectsUnknownField(t *testing.T) {
 	}
 }
 
-// 不认识的 op 不能猜:猜错会把"改软链"做成"写文件"。
+// Unknown ops must not be guessed: guessing wrong would turn "repoint symlink" into "write file".
 func TestParse_RejectsUnknownOp(t *testing.T) {
 	if _, err := Parse(`{"entries":[{"path":"a","op":"delete","content":"x"}]}`); err == nil {
 		t.Fatal("未知 op 应被拒绝")
 	}
 }
 
-// write 必须带 content(可以是空串);repoint 必须带 symlink_target。
-// 缺了就拒绝,而不是当成空内容写下去。
+// write must carry content (empty string allowed); repoint must carry
+// symlink_target. Missing payload is rejected, not written as empty content.
 func TestParse_RejectsMissingPayload(t *testing.T) {
 	if _, err := Parse(`{"entries":[{"path":"a","op":"write"}]}`); err == nil {
 		t.Fatal("write 缺 content 应被拒绝")
@@ -79,8 +80,8 @@ func TestParse_RejectsMissingPayload(t *testing.T) {
 	}
 }
 
-// entries 为空数组是"什么都没点名",不是旧形态:必须报错,否则一次 intent
-// 会静默什么都不做。
+// An empty entries array means "nothing named", not the legacy form: it must
+// error, or an intent would silently do nothing.
 func TestParse_RejectsEmptyEntries(t *testing.T) {
 	if _, err := Parse(`{"entries":[]}`); err == nil {
 		t.Fatal("空 entries 应被拒绝")
@@ -103,8 +104,9 @@ func TestSpec_RejectsDotDot(t *testing.T) {
 	}
 }
 
-// 父目录是软链且指向 target 之外时,整批拒绝:顺着它写会把文件落到
-// target 之外,快照也存不到该写的地方。
+// When the parent is a symlink pointing outside target, reject the whole
+// batch: writing through it would land outside target and the snapshot would
+// not capture the place that should have been written.
 func TestSpec_RejectsSymlinkedParentEscape(t *testing.T) {
 	target := t.TempDir()
 	if err := os.Symlink("/etc", filepath.Join(target, "a")); err != nil {
@@ -116,7 +118,7 @@ func TestSpec_RejectsSymlinkedParentEscape(t *testing.T) {
 	}
 }
 
-// 父目录是软链但仍指向 target 之内:允许(这是常见的 sites-enabled 布局)。
+// A symlinked parent that still resolves inside target is allowed (the common sites-enabled layout).
 func TestSpec_AllowsSymlinkedParentInsideTarget(t *testing.T) {
 	target := t.TempDir()
 	if err := os.Mkdir(filepath.Join(target, "real"), 0o755); err != nil {
@@ -131,7 +133,7 @@ func TestSpec_AllowsSymlinkedParentInsideTarget(t *testing.T) {
 	}
 }
 
-// 同一条路径既是 write 又是 repoint:含义不唯一,整批拒绝。
+// The same path as both write and repoint is ambiguous; reject the whole batch.
 func TestSpec_RejectsDuplicatePathOps(t *testing.T) {
 	target := t.TempDir()
 	spec := mustParse(t, `{"entries":[`+
@@ -143,7 +145,7 @@ func TestSpec_RejectsDuplicatePathOps(t *testing.T) {
 	}
 }
 
-// write 的最终组件是软链时拒绝:顺着它写会改到链接指向的别处。
+// Reject when write's final component is a symlink: writing through it would modify elsewhere.
 func TestSpec_RejectsWriteToSymlink(t *testing.T) {
 	target := t.TempDir()
 	elsewhere := filepath.Join(t.TempDir(), "elsewhere.conf")
@@ -159,7 +161,7 @@ func TestSpec_RejectsWriteToSymlink(t *testing.T) {
 	}
 }
 
-// repoint 的最终组件是普通文件时拒绝:把文件换成软链是另一种变更。
+// Reject when repoint's final component is a regular file: replacing a file with a link is a different change.
 func TestSpec_RejectsRepointToRegularFile(t *testing.T) {
 	target := t.TempDir()
 	if err := os.WriteFile(filepath.Join(target, "a.conf"), []byte("x"), 0o600); err != nil {
@@ -171,7 +173,7 @@ func TestSpec_RejectsRepointToRegularFile(t *testing.T) {
 	}
 }
 
-// 父目录不存在时拒绝:建目录是另一件事,隐式创建会让一次"写文件"顺手改掉目录树。
+// Reject when the parent directory is missing: creating directories is separate; implicit creation would let a "write file" alter the tree.
 func TestSpec_RequiresExistingParent(t *testing.T) {
 	target := t.TempDir()
 	spec := mustParse(t, `{"entries":[{"path":"nope/a.conf","op":"write","content":"x"}]}`)
@@ -180,7 +182,7 @@ func TestSpec_RequiresExistingParent(t *testing.T) {
 	}
 }
 
-// target 必须是已存在目录:目录形态的 target 语义就是目录根。
+// target must be an existing directory: a directory-form target means the directory root.
 func TestSpec_RejectsNonDirTarget(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "app.conf")
@@ -200,7 +202,7 @@ func TestSpec_RejectsRelativeTarget(t *testing.T) {
 	}
 }
 
-// 一批里任何一条不合法,整批拒绝:半截快照比没有快照更危险。
+// Any invalid entry rejects the whole batch: a partial snapshot is more dangerous than none.
 func TestSpec_RejectsWholeBatchOnAnyInvalidEntry(t *testing.T) {
 	target := t.TempDir()
 	spec := mustParse(t, `{"entries":[`+
@@ -212,7 +214,7 @@ func TestSpec_RejectsWholeBatchOnAnyInvalidEntry(t *testing.T) {
 	}
 }
 
-// 旧 spec 不走目录校验:target 是文件,校验交给单文件路径。
+// Legacy specs skip directory validation: target is a file, and validation belongs to the single-file path.
 func TestSpec_ValidateLegacyIsNoop(t *testing.T) {
 	spec := mustParse(t, `{"content":"x"}`)
 	if err := spec.Validate("/nonexistent/path.conf"); err != nil {
@@ -220,7 +222,7 @@ func TestSpec_ValidateLegacyIsNoop(t *testing.T) {
 	}
 }
 
-// SnapshotPaths 返回写前要留副本的绝对路径。
+// SnapshotPaths returns the absolute paths that need copies before writing.
 func TestSpec_SnapshotPaths(t *testing.T) {
 	target := t.TempDir()
 	spec := mustParse(t, `{"entries":[`+
@@ -242,7 +244,7 @@ func TestSpec_SnapshotPaths(t *testing.T) {
 	}
 }
 
-// 旧 spec 的快照路径就是 target 本身:与 tx 的默认行为一致。
+// A legacy spec's snapshot path is target itself, matching tx's default.
 func TestSpec_SnapshotPathsLegacyIsTarget(t *testing.T) {
 	spec := mustParse(t, `{"content":"x"}`)
 	got := spec.SnapshotPaths("/etc/app.conf")
@@ -251,11 +253,14 @@ func TestSpec_SnapshotPathsLegacyIsTarget(t *testing.T) {
 	}
 }
 
-// 批内两条 entry 落在同一条祖先链上时(比如一边 repoint 目录软链、另一边写
-// 该目录下的文件),文件最终落到旧目录还是新目标取决于 entry 顺序 —— 同一
-// 请求两种结果。必须在快照前整批拒绝,且报错要能指认是哪两条。
+// When two entries in a batch lie on the same ancestor chain (e.g. one
+// repoints a directory symlink while the other writes a file under it),
+// whether the file lands in the old directory or the new target depends on
+// entry order -- one request, two outcomes. Must reject the whole batch before
+// snapshotting, and the error must identify both entries.
 //
-// 判定只看归一化后的 entry 相对路径,不做文件系统查询。
+// The check only looks at normalized entry relative paths, with no filesystem
+// queries.
 func TestSpec_RejectsAncestorPathAmbiguity(t *testing.T) {
 	linkToRelease := func(t *testing.T, target string) {
 		t.Helper()
@@ -286,7 +291,7 @@ func TestSpec_RejectsAncestorPathAmbiguity(t *testing.T) {
 		setup   func(t *testing.T, target string)
 		entries string
 		wantErr bool
-		// 拒绝时必须被报错指认出来的两个下标与两条原始 path。
+		// Two indices and two original paths the error must name on rejection.
 		wantRefs  [2]string
 		wantPaths [2]string
 	}{
@@ -318,7 +323,7 @@ func TestSpec_RejectsAncestorPathAmbiguity(t *testing.T) {
 			wantPaths: [2]string{"a.conf", "a.conf/sub"},
 		},
 		{
-			// 判定用的是归一化后的路径:current/./x.conf 与 current/x.conf 是同一条。
+			// The check uses normalized paths: current/./x.conf and current/x.conf are the same.
 			name:  "归一化后才是祖先关系也要拒绝",
 			setup: linkToRelease,
 			entries: `{"path":"current","op":"repoint","symlink_target":"releases/2"},` +
@@ -368,7 +373,7 @@ func TestSpec_RejectsAncestorPathAmbiguity(t *testing.T) {
 					t.Errorf("报错未指认 %s: %s", ref, msg)
 				}
 			}
-			// 两条原始 path 都要出现在报错里,否则用户无从对照自己的输入。
+			// Both original paths must appear in the error, or users cannot match their input.
 			for _, p := range tc.wantPaths {
 				if !strings.Contains(msg, fmt.Sprintf("%q", p)) {
 					t.Errorf("报错未包含路径 %q: %s", p, msg)

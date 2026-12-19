@@ -21,14 +21,14 @@ import (
 	agentv1 "github.com/Daedalusys/daedalus-sdk/proto/agent/v1"
 )
 
-// testPKI 是测试用的最小 PKI:一张自签 CA 与签发叶子证书所需的私钥。
+// testPKI is the minimal PKI for tests: a self-signed CA and the key needed to issue leaf certs.
 type testPKI struct {
 	caCertPEM, caKeyPEM []byte
 	caCert              *x509.Certificate
 	caKey               *ecdsa.PrivateKey
 }
 
-// newTestPKI 生成一张自签 CA(ECDSA P-256,有效期 10 年)。
+// newTestPKI generates a self-signed CA (ECDSA P-256, valid for 10 years).
 func newTestPKI(t *testing.T) testPKI {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -68,7 +68,7 @@ func newTestPKI(t *testing.T) testPKI {
 	}
 }
 
-// issueTestCert 用 pki 签一张叶子证书,并把证书与私钥写进 dir。
+// issueTestCert signs a leaf cert with pki and writes the cert and key into dir.
 func issueTestCert(t *testing.T, dir, name string, pki testPKI, cn string, dns []string, eku x509.ExtKeyUsage) (certPath, keyPath string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -101,7 +101,7 @@ func issueTestCert(t *testing.T, dir, name string, pki testPKI, cn string, dns [
 	return certPath, keyPath
 }
 
-// writePEMFile 把 PEM 内容写进 dir/name 并返回路径。
+// writePEMFile writes PEM content to dir/name and returns the path.
 func writePEMFile(t *testing.T, dir, name string, content []byte) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -111,7 +111,7 @@ func writePEMFile(t *testing.T, dir, name string, content []byte) string {
 	return path
 }
 
-// overrideDialForBufconn 把建连指向内存 listener,返回复原函数。
+// overrideDialForBufconn points dialing at the in-memory listener and returns a restore func.
 func overrideDialForBufconn(t *testing.T, lis *bufconn.Listener) func() {
 	t.Helper()
 	orig := dialContext
@@ -124,7 +124,7 @@ func overrideDialForBufconn(t *testing.T, lis *bufconn.Listener) func() {
 	return func() { dialContext = orig }
 }
 
-// echoAgent 是只实现 Register 的最小服务端桩。
+// echoAgent is the minimal server stub implementing only Register.
 type echoAgent struct {
 	agentv1.UnimplementedAgentServiceServer
 }

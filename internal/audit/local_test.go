@@ -336,7 +336,7 @@ func TestLocal_LogFields_PreservedOnDisk(t *testing.T) {
 
 // TestLocal_LogOutcome_DefaultIsSuccess asserts that omitting
 // Outcome stamps "success" (matches the SDK's default and the
-// brief's "成功" + "失败" nomenclature).
+// brief's "success" + "failure" nomenclature).
 func TestLocal_LogOutcome_DefaultIsSuccess(t *testing.T) {
 	dir := t.TempDir()
 	l, err := agentaudit.New(dir)

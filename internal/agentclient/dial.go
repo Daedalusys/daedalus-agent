@@ -18,16 +18,18 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/config"
 )
 
-// DefaultCallTimeout 是单次 RPC 的调用上限。它挂在调用侧而不是建连侧:
-// 运维命令需要一个确定的失败时间,但长连接本身不该被这个值绑定。
+// DefaultCallTimeout bounds a single RPC call. It lives on the call side, not
+// the dial side: operator commands need a deterministic failure time, but the
+// long-lived connection itself must not be bound by it.
 const DefaultCallTimeout = 30 * time.Second
 
-// dialContext 是建连的注入缝。测试用 bufconn 替换它,从而在没有真实监听端口
-// 的情况下走完 mTLS 握手与请求往返。
+// dialContext is the dial injection seam. Tests replace it with bufconn to run
+// a full mTLS handshake and round trip without a real listening port.
 var dialContext = grpc.DialContext
 
-// DialConfig 是 Dial 的输入。ServerName 留空时从 Addr 的 host 段推导;
-// 自定义 gRPC target 没有 host:port 形态,必须显式给出。
+// DialConfig is Dial's input. When ServerName is empty it is derived from
+// Addr's host part; a custom gRPC target has no host:port form and must supply
+// ServerName explicitly.
 type DialConfig struct {
 	Addr        string
 	CertPath    string
@@ -37,9 +39,11 @@ type DialConfig struct {
 	CallTimeout time.Duration
 }
 
-// Dial 按 cfg 装配严格 mTLS 并返回 AgentService 客户端与关闭函数。
+// Dial assembles strict mTLS from cfg and returns an AgentService client and a
+// close function.
 //
-// 失败路径一律返回 nil client / nil closer:调用方不需要判断"半成功"。
+// Every failure path returns nil client and nil closer: callers never need to
+// reason about a "partial success".
 func Dial(ctx context.Context, cfg DialConfig) (agentv1.AgentServiceClient, func() error, error) {
 	target, err := Endpoint(cfg.Addr)
 	if err != nil {
@@ -57,10 +61,11 @@ func Dial(ctx context.Context, cfg DialConfig) (agentv1.AgentServiceClient, func
 	return agentv1.NewAgentServiceClient(conn), conn.Close, nil
 }
 
-// DialFromConfig 把配置翻成 DialConfig。
+// DialFromConfig turns config into DialConfig.
 //
-// 证书三件套任一为空即拒绝:生产与运维用同一条路径,所以这里不能退化成
-// "开发模式下走明文",否则一次配置缺失会把调试命令变成明文 RPC。
+// If any of the three cert pieces is empty it refuses: production and ops use
+// the same path, so it must not degrade to "plaintext in dev mode" -- one
+// missing config field would turn a debug command into plaintext RPC.
 func DialFromConfig(cfg *config.Config) (agentv1.AgentServiceClient, func() error, error) {
 	if cfg == nil {
 		return nil, nil, errors.New("agentclient: DialFromConfig: nil 配置")
@@ -87,11 +92,12 @@ func DialFromConfig(cfg *config.Config) (agentv1.AgentServiceClient, func() erro
 	})
 }
 
-// tlsConfigFor 组装客户端 TLS 配置。
+// tlsConfigFor builds the client TLS config.
 //
-// 三项非空校验放在所有 I/O 之前:缺哪个字段就报哪个字段,而不是让
-// os.ReadFile("") 的 "no such file or directory" 掩盖配置错误。
-// InsecureSkipVerify 保持零值 —— 对端必须被 CA 验证,客户端证书必须被对端要求。
+// The three non-empty checks run before any I/O: report the missing field by
+// name rather than letting os.ReadFile("")'s "no such file or directory" mask
+// a config error. InsecureSkipVerify stays zero -- the peer must be verified
+// by the CA, and the client cert must be required by the peer.
 func tlsConfigFor(cfg DialConfig) (*tls.Config, error) {
 	var missing []string
 	if cfg.CAPath == "" {

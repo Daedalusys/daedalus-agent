@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# 输出 SDK checkout 的 ref(vX.Y.Z),取自本仓 go.mod 的 require。
+# Print the SDK checkout ref (vX.Y.Z) from this repo's go.mod require line.
 #
-# 为什么必须失败而不是回落:agent 的 release 资产是**带 attestation 的出货二进制**,
-# 它会装到用户机器上。2026-11-17 之前 release.yml / ci.yml 检出 SDK 不带 ref,
-# 等于「v0.1.0 的 tarball 由当时 SDK main 构建」—— 事后无法重建同一份字节,
-# attestation 证明的只是一个无法复现的构建。
+# Why fail instead of falling back: agent release assets are **attested
+# shipping binaries** installed onto user machines. Before 2026-11-17,
+# release.yml / ci.yml checked out the SDK without a ref, meaning "the v0.1.0
+# tarball was built from whatever SDK main was then" -- the exact bytes could
+# not be rebuilt afterward, and the attestation only proved an unreproducible
+# build.
 #
-# 用法: sdk-pin.sh          # 打印 vX.Y.Z;占位/缺失即 exit 1
-#       sdk-pin.sh --check  # 只校验,不打印
+# Usage: sdk-pin.sh          # print vX.Y.Z; placeholder/missing exits 1
+#        sdk-pin.sh --check  # validate only, do not print
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"

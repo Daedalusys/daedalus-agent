@@ -1,9 +1,11 @@
 // Package snapshot owns the daedalus-agent snapshot backend
 // capability probe.
 //
-// Detect() 上报宿主自带的快照机制,优先级 snapper > lvm > btrfs > rsync > none。
-// 这个字段只描述"宿主自带什么手段",不是"这次变更有没有还原点" —— 后者按
-// kind 判,由内建的 copy 后端落地(见 internal/rollback 与 internal/tx)。
+// Detect() reports the host's native snapshot mechanism, priority order
+// snapper > lvm > btrfs > rsync > none. This field describes only "what tools
+// the host has", not "does this change have a restore point" -- the latter is
+// decided by kind and handled by the built-in copy backend (see internal/rollback
+// and internal/tx).
 //
 // The result of Detect() flows into the gRPC Register response
 // (`snapshot_capability` field on the Register RPC, see SDK
@@ -40,8 +42,8 @@ var (
 	}
 )
 
-// probeBtrfs 是包级变量而非函数:测试把它整个换掉,就能在没有 btrfs 的
-// 机器上验证优先级分派。
+// probeBtrfs is a package-level variable rather than a function: tests swap the
+// whole thing to verify priority dispatch on machines without btrfs.
 var probeBtrfs = detectBtrfs
 
 // detectBtrfs reports whether the host has a usable btrfs
@@ -77,7 +79,7 @@ func detectBtrfs() (bool, error) {
 	return true, nil
 }
 
-// probeRsync 是包级变量,理由同 probeBtrfs。
+// probeRsync is a package-level variable for the same reason as probeBtrfs.
 var probeRsync = detectRsync
 
 // detectRsync reports whether the host has a usable rsync binary.
@@ -108,12 +110,14 @@ func detectRsync() (bool, error) {
 	return true, nil
 }
 
-// Detect 按 snapper > lvm > btrfs > rsync > none 的顺序上报宿主自带的
-// 快照机制。
+// Detect reports the host's native snapshot mechanism in the order
+// snapper > lvm > btrfs > rsync > none.
 //
-// 顺序是产品裁定而不是实现细节:snapper 已经在一个受管子卷上工作了,
-// 再报 lvm 只会让控制面以为能从卷层整体还原;lvm 又比 btrfs 覆盖面广。
-// 探测失败一律落到下一档,缺工具是正常结局,不是需要上报的错误。
+// The order is a product ruling, not an implementation detail: snapper already
+// works on a managed subvolume, so reporting lvm would only make the control
+// plane think whole-volume restore is available; lvm in turn has broader
+// coverage than btrfs. Any probe failure falls through to the next tier;
+// missing tools are a normal outcome, not an error to report.
 func Detect() agentv1.SnapshotCapability {
 	c := detect()
 	log.Printf("agent: snapshot capability=%s", c)

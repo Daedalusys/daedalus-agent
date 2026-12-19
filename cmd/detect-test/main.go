@@ -3,8 +3,9 @@
 // Command detect-test is a debugging helper that calls
 // snapshot.Detect() and prints the result to stdout.
 //
-// Detect() 恒报 NONE(宿主自带机制不再探测),所以这个工具现在只能证明
-// "没有探测发生";等宿主机制接回来时它才重新有用。
+// Detect() always reports NONE (host-native mechanisms are no longer probed),
+// so this tool currently only proves "no probing happens"; it becomes useful
+// again when host mechanisms return.
 //
 // The `//go:build detecttest` build tag keeps this tool out of
 // the production daedalus-agent binary — `go build ./...` does
@@ -30,7 +31,7 @@ func main() {
 	case agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_RSYNC_TARGET:
 		fmt.Println("backend: rsync-target")
 	case agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_NONE:
-		// NONE 是设计态,不是故障:回滚点按 kind 判,copy 后端兜底。
+		// NONE is a designed state, not a failure: rollback points decide by kind and the copy backend is the fallback.
 		fmt.Println("backend: NONE — 宿主快照机制不再探测;回滚点按 kind 判,copy 后端兜底")
 	default:
 		fmt.Println("backend: UNSPECIFIED or unexpected")

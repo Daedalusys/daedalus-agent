@@ -2,14 +2,15 @@ package main
 
 import "testing"
 
-// TestVersionString 钉住版本串的三种形态。
+// TestVersionString pins the three shapes of the version string.
 //
-// 为什么要表驱动钉住:发布构建靠 -ldflags 注入 version/commit/buildDate,
-// 一旦注入没生效(或三个变量名与 workflow 里的 -X 对不上),机器上装完会
-// 自报 "0.1.0-dev" —— 用户会以为自己装的是发布版。三种形态分别是:
-//   - dev 构建(无 ldflags):只输出 version,不带空的 commit=/built= 尾巴;
-//   - 发布构建:version + commit + built 三段都要出现;
-//   - 半填充(只有 commit 没有 buildDate):不得打印 "built=" 这种空字段。
+// Why pin them table-driven: release builds rely on -ldflags injecting
+// version/commit/buildDate. If injection does not take effect (or the variable
+// names mismatch the workflow's -X), an installed machine reports "0.1.0-dev"
+// and users think they installed a release. The three shapes are:
+//   - dev build (no ldflags): print only version, with no empty commit=/built= tail;
+//   - release build: version + commit + built all present;
+//   - half-filled (commit but no buildDate): must not print an empty "built=" field.
 func TestVersionString(t *testing.T) {
 	cases := []struct{ name, ver, sha, date, want string }{
 		{"dev 构建", "0.1.0-dev", "", "", "0.1.0-dev"},
@@ -18,7 +19,7 @@ func TestVersionString(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 每个用例临时改写三个包级变量,结束时还原,避免用例之间串味。
+			// Each case temporarily rewrites the three package-level vars and restores them, avoiding cross-case leakage.
 			origVersion, origCommit, origBuildDate := version, commit, buildDate
 			defer func() {
 				version, commit, buildDate = origVersion, origCommit, origBuildDate

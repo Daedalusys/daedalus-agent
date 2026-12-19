@@ -17,7 +17,7 @@ import (
 
 func TestCollectRegisterRequest_FillsIdentityFields(t *testing.T) {
 	dir := t.TempDir()
-	certPath := writeTestCert(t) // 写入 dir 下的 leaf.pem
+	certPath := writeTestCert(t) // writes leaf.pem under dir
 	cfg := &config.Config{
 		AgentID:  "agent-7",
 		DataDir:  filepath.Join(dir, "data"),
@@ -52,7 +52,7 @@ func TestCollectRegisterRequest_RejectsMissingCert(t *testing.T) {
 }
 
 func TestRegisterCmd_PrintsResponseJSON(t *testing.T) {
-	cfgPath := writeTestConfig(t, t.TempDir()) // 见下:写最小可校验 YAML
+	cfgPath := writeTestConfig(t, t.TempDir()) // see below: writes minimal validatable YAML
 	var captured *agentv1.RegisterRequest
 	client := &fakeAgentClient{registerFn: func(_ context.Context, in *agentv1.RegisterRequest, _ ...grpc.CallOption) (*agentv1.RegisterResponse, error) {
 		captured = in
@@ -61,7 +61,7 @@ func TestRegisterCmd_PrintsResponseJSON(t *testing.T) {
 			SnapshotCapability: agentv1.SnapshotCapability_SNAPSHOT_CAPABILITY_BTRFS_SUBVOLUME,
 		}, nil
 	}}
-	installStubDial(t, client) // 记录 dialClient 收到的 *config.Config 到返回的 dialRecorder
+	installStubDial(t, client) // records the *config.Config passed to dialClient on the returned dialRecorder
 
 	cmd := newRegisterCmd(&cfgPath)
 	var out bytes.Buffer
@@ -84,7 +84,7 @@ func TestRegisterCmd_PrintsResponseJSON(t *testing.T) {
 
 func TestRegisterCmd_PeerWithoutAgentService(t *testing.T) {
 	cfgPath := writeTestConfig(t, t.TempDir())
-	client := &fakeAgentClient{} // 五个方法全返回 codes.Unimplemented
+	client := &fakeAgentClient{} // every method returns codes.Unimplemented
 	installStubDial(t, client)
 
 	cmd := newRegisterCmd(&cfgPath)
@@ -103,7 +103,7 @@ func TestRegisterCmd_PeerWithoutAgentService(t *testing.T) {
 }
 
 func TestRegisterCmd_AddrFlagOverridesConfig(t *testing.T) {
-	cfgPath := writeTestConfig(t, t.TempDir()) // 配置里是 127.0.0.1:19443
+	cfgPath := writeTestConfig(t, t.TempDir()) // config holds 127.0.0.1:19443
 	rec := installStubDial(t, &fakeAgentClient{registerFn: func(context.Context, *agentv1.RegisterRequest, ...grpc.CallOption) (*agentv1.RegisterResponse, error) {
 		return &agentv1.RegisterResponse{NodeId: "node-1"}, nil
 	}})

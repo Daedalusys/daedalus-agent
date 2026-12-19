@@ -25,12 +25,14 @@ import (
 	"github.com/Daedalusys/daedalus-agent/internal/config"
 )
 
-// dialClient 是建连的注入缝:测试替换它即可在不碰证书文件的前提下驱动整个
-// 子命令路径,并能断言"用法错误压根没有建连"。
+// dialClient is the dial injection seam: tests replace it to drive whole
+// subcommand paths without touching cert files, and to assert that usage
+// errors never dial at all.
 var dialClient = agentclient.DialFromConfig
 
-// clientConfig 加载配置并应用 --addr 覆盖,然后把地址归一化成 gRPC target。
-// --addr 是操作者把客户端指向"实际在服务的端点"的唯一手段。
+// clientConfig loads the config, applies the --addr override, and normalizes
+// the address into a gRPC target. --addr is the operator's only way to point
+// the client at the endpoint that is actually serving.
 func clientConfig(cmd *cobra.Command, cfgPath string) (*config.Config, error) {
 	cfg, err := loadConfig(cfgPath)
 	if err != nil {
@@ -47,12 +49,14 @@ func clientConfig(cmd *cobra.Command, cfgPath string) (*config.Config, error) {
 	return cfg, nil
 }
 
-// printProtoJSON 用 proto 字段名输出缩进 JSON:运维读的是 wire 字段名,
-// 不是 protojson 默认的 lowerCamelCase。
+// printProtoJSON prints indented JSON with proto field names: operators read
+// the wire field names, not protojson's default lowerCamelCase.
 //
-// 缩进由 encoding/json 重排而不是交给 protojson 的 Multiline:protojson 会
-// 故意在冒号后随机多插一个空格,同一份响应的字节输出不稳定,运维脚本没法
-// 按固定文本断言。重排只动空白,不动字段名与值的表示。
+// Indentation is applied via encoding/json rather than protojson's Multiline:
+// protojson deliberately inserts a random extra space after colons, making the
+// byte output unstable across the same response, so ops scripts cannot assert
+// on fixed text. Reformatted output only touches whitespace, not field names
+// or value representation.
 func printProtoJSON(w io.Writer, msg proto.Message) error {
 	compact, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(msg)
 	if err != nil {
@@ -66,13 +70,14 @@ func printProtoJSON(w io.Writer, msg proto.Message) error {
 	return err
 }
 
-// clientCallContext 给单次 RPC 套上确定的上限,避免命令在不可达对端上挂死。
+// clientCallContext bounds each RPC so a command never hangs on an unreachable peer.
 func clientCallContext(cmd *cobra.Command) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(cmd.Context(), agentclient.DefaultCallTimeout)
 }
 
-// wrapPeerError 把"对端没有这个服务"翻译成可行动的运维错误:点名地址 + 指向 --addr。
-// 其余 RPC 错误只补地址前缀,保持 gRPC 原始状态码可判。
+// wrapPeerError turns "peer has no such service" into an actionable operator
+// error: names the address and points at --addr. Other RPC errors only get an
+// address prefix so the original gRPC status code stays distinguishable.
 func wrapPeerError(cmd, addr string, err error) error {
 	if status.Code(err) == codes.Unimplemented {
 		return fmt.Errorf("%s: 对端 %s 未提供 AgentService(可能不是控制面/agent 端点);"+
@@ -81,8 +86,9 @@ func wrapPeerError(cmd, addr string, err error) error {
 	return fmt.Errorf("%s: 调用 %s 失败: %w", cmd, addr, err)
 }
 
-// riskClassFromFlag 把命令行风险等级翻成 proto 枚举。取值集合故意封闭:
-// 拼错或大小写不符一律当用法错误,因为风险等级决定审批门,不能靠猜。
+// riskClassFromFlag maps the CLI risk class to the proto enum. The value set
+// is deliberately closed: typos or wrong case are usage errors because the
+// risk class decides the approval gate and must not be guessed.
 func riskClassFromFlag(s string) (agentv1.RiskClass, error) {
 	switch s {
 	case "low":
@@ -94,8 +100,9 @@ func riskClassFromFlag(s string) (agentv1.RiskClass, error) {
 	}
 }
 
-// collectRegisterRequest 组装 Register 请求。身份字段全部来自本机:
-// 版本用 ldflags 注入的二进制版本,指纹读当前客户端证书,续传点读本地审计链。
+// collectRegisterRequest builds the Register request. Identity fields all come
+// from this host: version from the ldflags-injected binary version, fingerprint
+// from the current client cert, resume point from the local audit chain.
 func collectRegisterRequest(cfg *config.Config) (*agentv1.RegisterRequest, error) {
 	fingerprint, err := cert.FingerprintFromFile(cfg.CertPath)
 	if err != nil {
@@ -118,8 +125,9 @@ func collectRegisterRequest(cfg *config.Config) (*agentv1.RegisterRequest, error
 	}, nil
 }
 
-// collectOsInfo 汇总 OS 自报字段。任何一项探测失败都留空:Register 的
-// 可用性不该被 /etc/os-release 的缺失拖住,控制面也能接受空字段。
+// collectOsInfo gathers the self-reported OS fields. Any probe failure leaves
+// that field empty: Register availability must not be blocked by a missing
+// /etc/os-release, and the control plane accepts empty fields.
 func collectOsInfo() *agentv1.OsInfo {
 	release := sysinfo.NewService(nil, "", nil).OSRelease()
 	distro, _ := release["NAME"].(string)
