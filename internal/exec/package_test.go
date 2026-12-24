@@ -24,8 +24,8 @@ type fakeHost struct {
 	calls     [][]string
 	verbOut   string
 	verbErr   error
-	// historyOut / historyErr are replies for dnf history --json; the rollback handle id
-	// comes from here.
+	// historyOut / historyErr are the generic replies for dnf history queries that no replies
+	// entry matches (e.g. "dnf history list" without its own sample).
 	historyOut string
 	historyErr error
 	// replies matches by "name arg1 arg2...", taking precedence over the generic replies above.
@@ -122,7 +122,7 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) (string, 
 		}
 		return "package " + last + " is not installed", errors.New("exit status 1")
 	case "dnf", "apt":
-		// History queries (dnf history --json and its text fallback): read-only, do not change state.
+		// History queries (dnf history list / info): read-only, do not change state.
 		return h.historyOut, h.historyErr
 	case "/usr/bin/apt-get", "/usr/bin/dnf":
 		verb := ""
