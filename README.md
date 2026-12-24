@@ -175,8 +175,11 @@ id: on those hosts the id cannot be obtained at all, and a stored log position w
 point at another transaction once `history.log` rotates. Capture takes the last entry whose
 `Start-Date` is within 5 s of the apply start and whose change set (`Install:` / `Upgrade:` /
 `Remove:` / `Reinstall:`) names the package; no such entry (or no log) means an empty handle —
-never a guess. `dnf history --json` is likewise a dnf5 feature; on dnf4 it exits 2, so capture
-falls back to `dnf history list` + `dnf history info <id>` and parses the text form. Package-manager
+never a guess. `dnf history --json` is rejected by dnf4 (4.14 / 4.20) and by dnf5 (5.2.17 /
+5.2.18 / 5.4.6 — fedora:41 / fedora:42 / fedora:latest, measured 2026-12-21), so capture only
+uses the text path `dnf history list` + `dnf history info <id>`; dnf5's per-command JSON
+(`history list --json`) exists only on newer dnf5 (absent on Fedora 41/42) and its field names
+differ from dnf4's. Package-manager
 queries run with `LC_ALL=C`: the parsers match English keys (`Begin time`, `Start time`), and a
 localized host would otherwise translate them and silently disable the fallback.
 
@@ -233,6 +236,6 @@ Open issues in this repository, so "has this been done yet?" is answerable by nu
 
 | Issue | Scope |
 |---|---|
-| [#26](https://github.com/Daedalusys/daedalus-agent/issues/26) | dnf5 `history --json` branch still lacks real-machine coverage (RHEL 10.3 ships dnf 4.20) |
+| [#26](https://github.com/Daedalusys/daedalus-agent/issues/26) | dnf5 text path covered in the `fedora:latest` container leg (real transaction, 2026-12-21); no physical dnf5 host measured — RHEL 10.3 ships dnf 4.20 |
 
 Closed issues are not listed, so a stale row cannot mislead "has this been done yet?": #6, #7, #8, #9 and #10 were all closed between 2026-11-05 and 2026-11-12.

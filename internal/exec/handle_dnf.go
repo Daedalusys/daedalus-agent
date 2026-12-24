@@ -2,7 +2,6 @@ package exec
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -20,48 +19,24 @@ import (
 // package and started after the apply began; an id from any other
 // transaction is a wrong rollback anchor.
 
-// dnfHistoryEntry is one transaction in dnf history --json.
-//
-// Packages uses RawMessage: dnf's packages field varies by version as a string array or
-// an object array, and fixing one shape would make the whole history parse fail.
-type dnfHistoryEntry struct {
-	ID             int64           `json:"id"`
-	CommandLine    string          `json:"command_line"`
-	Packages       json.RawMessage `json:"packages"`
-	TransBeginTime int64           `json:"trans_begin_time"`
-}
-
-// captureDnfHandle finds the dnf transaction id corresponding to this apply.
-//
-// If no match, return an empty handle + nil: no anchor is not an error, but never "pick one at random"
-// — rolling back the wrong transaction is worse than no rollback.
-//
-// dnf4 (Alma 9/10's 4.14 / 4.20) does not accept `--json`: that is dnf5, and on dnf4 it is an exit 2 usage
-// error. So when JSON fails, fall back to the text UI instead of failing the whole path.
-func captureDnfHandle(ctx context.Context, pkg string, since time.Time) (string, error) {
-	out, err := runCmd(ctx, "dnf", "history", "--json")
-	if err == nil {
-		if entries, perr := parseDnfHistory(out); perr == nil {
-			id, ok := matchDnfTransaction(entries, pkg, since)
-			if !ok {
-				return "", nil
-			}
-			return handleDnfHistory + strconv.FormatInt(id, 10), nil
-		}
-	}
-	return captureDnfHandleText(ctx, pkg, since)
-}
-
 // dnfTextCandidates is the maximum number of `dnf history info` lookups: this apply's transaction must be
 // among the most recent entries, and looking further back only risks "rolling back the wrong transaction".
 const dnfTextCandidates = 5
 
-// captureDnfHandleText gets the transaction id through dnf4's text UI.
+// captureDnfHandle finds the dnf transaction id corresponding to this apply.
 //
-// `dnf history list` gives only id and truncated command line; package lists require asking `history info`;
-// skip any candidate whose time cannot be parsed (no guessing), and only error when none match — being unable to get
-// an anchor from either path makes APPLY record the error and return an empty handle.
-func captureDnfHandleText(ctx context.Context, pkg string, since time.Time) (string, error) {
+// The anchor comes from the text UI (`history list` + `history info`) on every dnf version:
+// `dnf history --json` is rejected by dnf4 (4.14 / 4.20, exit 2 usage error) and by dnf5
+// (5.2.17 / 5.2.18 / 5.4.6 — fedora:41 / fedora:42 / fedora:latest, 2026-12-21:
+// `Unknown argument "--json" for command "history"`), so a JSON-first stage would never fire
+// anywhere. dnf5's per-command history JSON (`history list --json`) exists only on newer dnf5
+// (between 5.2.18 and 5.4.6 — not on Fedora 41/42) and carries a different schema
+// (start_time / description / packages as objects), so one text parser for both versions is the
+// only shape that can stay correct.
+//
+// If no match, return an empty handle + nil: no anchor is not an error, but never "pick one at random"
+// — rolling back the wrong transaction is worse than no rollback.
+func captureDnfHandle(ctx context.Context, pkg string, since time.Time) (string, error) {
 	out, err := runCmd(ctx, "dnf", "history", "list")
 	if err != nil {
 		return "", fmt.Errorf("exec: dnf history list failed: %v", err)
@@ -82,7 +57,7 @@ func captureDnfHandleText(ctx context.Context, pkg string, since time.Time) (str
 		if !ok || !e.mentions(pkg) {
 			continue
 		}
-		// Same time-window semantics as the JSON path: 5s slack for second-granularity timestamps.
+		// Time window: 5s slack for second-granularity timestamps.
 		if !e.Begin.IsZero() && !since.IsZero() && e.Begin.Unix() < since.Unix()-5 {
 			continue
 		}
@@ -124,10 +99,36 @@ type dnfTextEntry struct {
 }
 
 // dnf history info has multiple spaces between keys and colons, and values may contain spaces: match loosely.
+//
+// The command line lives under "Command Line" on dnf4 and under "Description" on dnf5
+// (5.4.6.0, fedora:latest, 2026-12-21); "Command Line" wins when both keys appear.
 var (
 	reDnfBeginTime   = regexp.MustCompile(`^\s*Begin time\s*:\s*(.+?)\s*$`)
 	reDnfCommandLine = regexp.MustCompile(`^\s*Command Line\s*:\s*(.*)$`)
+	reDnfDescription = regexp.MustCompile(`^\s*Description\s*:\s*(.*)$`)
 )
+
+// dnfTimeLayouts are the Begin time layouts: dnf4 prints "Tue Oct 27 10:52:29 2026",
+// dnf5 prints "2026-11-01 06:47:42".
+var dnfTimeLayouts = []string{
+	"Mon Jan _2 15:04:05 2006",
+	"2006-01-02 15:04:05",
+}
+
+// parseDnfTime parses a dnf Begin time in the host's local zone.
+//
+// dnf prints local time; parsing as UTC would shift the time window by the zone offset.
+func parseDnfTime(v string) (time.Time, error) {
+	var err error
+	for _, layout := range dnfTimeLayouts {
+		var t time.Time
+		t, err = time.ParseInLocation(layout, v, time.Local)
+		if err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, err
+}
 
 // parseDnfHistoryInfo parses `dnf history info <id>` text output.
 //
@@ -139,8 +140,7 @@ func parseDnfHistoryInfo(out string) (dnfTextEntry, bool) {
 	inPackages := false
 	for _, line := range strings.Split(out, "\n") {
 		if m := reDnfBeginTime.FindStringSubmatch(line); m != nil {
-			// dnf prints host local time; parsing as UTC would shift the time window by seconds.
-			t, err := time.ParseInLocation("Mon Jan _2 15:04:05 2006", m[1], time.Local)
+			t, err := parseDnfTime(m[1])
 			if err != nil {
 				return dnfTextEntry{}, false
 			}
@@ -148,11 +148,21 @@ func parseDnfHistoryInfo(out string) (dnfTextEntry, bool) {
 			continue
 		}
 		if m := reDnfCommandLine.FindStringSubmatch(line); m != nil {
-			e.CommandLine = strings.TrimSpace(m[1])
+			if v := strings.TrimSpace(m[1]); v != "" {
+				e.CommandLine = v
+			}
 			continue
 		}
+		// dnf5 has no "Command Line" key: the same value is printed under "Description".
+		if e.CommandLine == "" {
+			if m := reDnfDescription.FindStringSubmatch(line); m != nil {
+				e.CommandLine = strings.TrimSpace(m[1])
+				continue
+			}
+		}
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "Packages Altered:" {
+		// dnf4 prints "Packages Altered:", dnf5 prints "Packages altered:".
+		if strings.EqualFold(trimmed, "Packages Altered:") {
 			inPackages = true
 			continue
 		}
@@ -166,6 +176,11 @@ func parseDnfHistoryInfo(out string) (dnfTextEntry, bool) {
 		}
 		fields := strings.Fields(trimmed)
 		if len(fields) < 2 {
+			continue
+		}
+		// dnf5 prints a column-header row inside the section ("Action Package ... Reason Repository");
+		// "Package" is a column name, not a package name.
+		if fields[0] == "Action" {
 			continue
 		}
 		if name := dnfNevraName(fields[1]); name != "" {
@@ -240,91 +255,4 @@ func isDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// parseDnfHistory parses dnf history --json.
-//
-// There are two outer shapes: a top-level array, or an object with a history field. Both are accepted.
-func parseDnfHistory(out string) ([]dnfHistoryEntry, error) {
-	trimmed := strings.TrimSpace(out)
-	if trimmed == "" {
-		return nil, fmt.Errorf("exec: dnf history returned empty output")
-	}
-	var arr []dnfHistoryEntry
-	if err := json.Unmarshal([]byte(trimmed), &arr); err == nil {
-		return arr, nil
-	}
-	var doc struct {
-		History []dnfHistoryEntry `json:"history"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &doc); err == nil {
-		return doc.History, nil
-	}
-	return nil, fmt.Errorf("exec: cannot parse dnf history output")
-}
-
-// matchDnfTransaction selects the transaction for this apply: package name matches and not older than
-// the apply start time window. Take the one with the largest id — a just-happened change is last in history.
-func matchDnfTransaction(entries []dnfHistoryEntry, pkg string, since time.Time) (int64, bool) {
-	var best int64
-	found := false
-	for _, e := range entries {
-		if e.ID <= 0 {
-			continue
-		}
-		if !entryMentionsPkg(e, pkg) {
-			continue
-		}
-		// Time window: dnf transaction timestamps are second-granularity; leave 5s slack for rounding error.
-		if e.TransBeginTime > 0 && !since.IsZero() && e.TransBeginTime < since.Unix()-5 {
-			continue
-		}
-		if e.ID > best {
-			best, found = e.ID, true
-		}
-	}
-	return best, found
-}
-
-// entryMentionsPkg reports whether this transaction touched the target package.
-//
-// If a transaction has no package info at all, do **not** exclude it: missing info is not a mismatch, and the time window
-// plus "take the newest" is the fallback; excluding incomplete transactions would miss real anchors.
-func entryMentionsPkg(e dnfHistoryEntry, pkg string) bool {
-	if pkg == "" {
-		return true
-	}
-	if e.CommandLine != "" {
-		return strings.Contains(e.CommandLine, pkg)
-	}
-	names := dnfEntryPackages(e.Packages)
-	if len(names) == 0 {
-		return true
-	}
-	for _, n := range names {
-		if n == pkg {
-			return true
-		}
-	}
-	return false
-}
-
-// dnfEntryPackages extracts package names from the transaction (accepts string or object arrays).
-func dnfEntryPackages(raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var names []string
-	if err := json.Unmarshal(raw, &names); err == nil {
-		return names
-	}
-	var objs []struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(raw, &objs); err == nil {
-		for _, o := range objs {
-			names = append(names, o.Name)
-		}
-	}
-	return names
 }

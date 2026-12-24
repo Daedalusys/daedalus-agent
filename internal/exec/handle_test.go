@@ -14,9 +14,25 @@ import (
 
 // dnf install must leave a persistently referenceable rollback handle: the control plane only stores this string and starts
 // rollback from it later. The id in the handle must be **this** transaction, not another transaction for the same package.
+//
+// The fake answers the text UI (`history list` + `history info`), the only anchor source: every dnf
+// version rejects `history --json` (dnf4 4.14 / 4.20, dnf5 5.2.17 / 5.2.18 / 5.4.6 — measured
+// 2026-12-21). Begin time is stamped with the test start so it falls inside the apply window.
 func TestPackage_HandleAfterDnfInstall(t *testing.T) {
-	h := &fakeHost{manager: "dnf", installed: map[string]bool{}}
-	h.historyOut = `[{"id":41,"command_line":"upgrade curl"},{"id":42,"command_line":"install nginx"}]`
+	begin := time.Now().Truncate(time.Second)
+	h := &fakeHost{
+		manager:   "dnf",
+		installed: map[string]bool{},
+		replies: map[string]fakeReply{
+			"dnf history list": {out: "ID Command line                            Date and time       Action(s) Altered\n" +
+				" 42 dnf install -y nginx                    " + begin.Format("2006-01-02 15:04:05") + "                 1\n"},
+			"dnf history info 42": {out: "Transaction ID : 42\n" +
+				"Begin time     : " + begin.Format("Mon Jan _2 15:04:05 2006") + "\n" +
+				"Command Line   : install -y nginx\n" +
+				"Packages Altered:\n" +
+				"    Install nginx-1.24.0-1.el9.x86_64                                  @appstream\n"},
+		},
+	}
 	withFakeHost(t, h)
 
 	handle, err := ApplyWithHandle(context.Background(), pkgIntent(`{"desired_state":"present"}`, "nginx"))
@@ -89,7 +105,6 @@ func aptLogBlock(start time.Time, cmdline, action string) string {
 // (for example, stopping nginx that was already running).
 func TestPackage_HandleEmptyWhenNoChange(t *testing.T) {
 	h := &fakeHost{manager: "dnf", installed: map[string]bool{"nginx": true}}
-	h.historyOut = `[{"id":42,"command_line":"install nginx"}]`
 	withFakeHost(t, h)
 
 	handle, err := ApplyWithHandle(context.Background(), pkgIntent(`{"desired_state":"present"}`, "nginx"))
@@ -356,7 +371,7 @@ func TestCaptureAptHandle_MissingLogIsNotAnError(t *testing.T) {
 	}
 }
 
-// Sample copied verbatim from AlmaLinux 9 / dnf 4.14's `dnf history list` and
+// Samples copied verbatim from AlmaLinux 9 / dnf 4.14's `dnf history list` and
 // `dnf history info 1` (`dnf history --json` exits 2 on that version).
 const (
 	alma9HistoryList = `ID     | Command line             | Date and time    | Action(s)      | Altered
@@ -382,12 +397,51 @@ Packages Altered:
 `
 )
 
+// Samples copied from fedora:latest / dnf5 5.4.6.0 (2026-12-21): the list table has no pipe
+// separators, the command line moved to the "Description" key, the timestamp is
+// "2006-01-02 15:04:05", the package section header is "Packages altered:" and it carries a
+// column-header row. The transaction-1 sample is trimmed (the real one lists 149 packages).
+const (
+	dnf5HistoryList = `ID Command line                            Date and time       Action(s) Altered
+ 2 dnf5 --config /kiwi_dnf5.config -y --di 2026-11-01 06:47:42                 1
+ 1 dnf5 --config /builddir/result/image/bu 2026-11-01 06:47:33               149
+`
+	dnf5HistoryInfo1 = `Transaction ID : 1
+Begin time     : 2026-11-01 06:47:33
+Begin rpmdb    : e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+End time       : 2026-11-01 06:47:42
+End rpmdb      : 5096f4857c60e08631e6afd4ff8cfaca3b9bc683a1255449d18a907c130dff37
+User           : 0 Super User <root>
+Status         : Ok
+Releasever     : 45
+Description    : dnf5 --config /builddir/result/image/build/image-root/kiwi_dnf5.config -y --disable-plugin=priorities,versionlock --installroot /builddir/result/image/build/image-root --releasever=45 install bash bzip2 coreutils dnf5 dnf5-plugins fedora-release-container filesystem gawk glibc-minimal-langpack gzip rootfiles rpm shadow-utils sudo systemd-standalone-sysusers systemd-standalone-tmpfiles tar tzdata util-linux-core vim-minimal xz zstd
+Comment        : 
+Packages altered:
+  Action  Package                                             Reason     Repository
+  Install bash-0:5.3.15-2.fc45.x86_64                         User       f18332a422324da9b45596b39ceaf28a
+  Install bzip2-0:1.0.8-24.fc45.x86_64                        User       f18332a422324da9b45596b39ceaf28a
+`
+	dnf5HistoryInfo2 = `Transaction ID : 2
+Begin time     : 2026-11-01 06:47:42
+Begin rpmdb    : f9135062cf3548cf045c6e8c0dd61362771be35a5597d65e0f8a8285637a86ba
+End time       : 2026-11-01 06:47:42
+End rpmdb      : 52ec5286770397773430494a1c357089d5166bb8789ef6ea06b2d8537418089c
+User           : 0 Super User <root>
+Status         : Ok
+Releasever     : 45
+Description    : dnf5 --config /kiwi_dnf5.config -y --disable-plugin=priorities,versionlock --releasever=45 --setopt=clean_requirements_on_remove=true remove systemd-standalone-tmpfiles
+Comment        : 
+Packages altered:
+  Action Package                                           Reason Repository
+  Remove systemd-standalone-tmpfiles-0:262.1-1.fc45.x86_64 User   @System
+`
+)
+
 func dnfTextFake() *fakeHost {
 	return &fakeHost{
 		manager:   "dnf",
 		installed: map[string]bool{"bash": true},
 		replies: map[string]fakeReply{
-			"dnf history --json": {out: "usage: dnf history [OPTIONS]", err: errors.New("exit status 2")},
 			"dnf history list":   {out: alma9HistoryList},
 			"dnf history info 2": {out: alma9HistoryInfo2},
 			"dnf history info 1": {out: alma9HistoryInfo1},
@@ -395,9 +449,10 @@ func dnfTextFake() *fakeHost {
 	}
 }
 
-// dnf4 does not recognize --json: must fall back to the text UI (list for candidate ids, info for Begin time and
-// package list), otherwise Alma 9/10 could never get a handle.
-func TestCaptureDnfHandle_FallsBackToText(t *testing.T) {
+// The text UI is the only anchor source: `dnf history --json` is rejected by dnf4 (4.14 / 4.20)
+// and by dnf5 (5.2.17 / 5.2.18 / 5.4.6 — fedora:41 / fedora:42 / fedora:latest, 2026-12-21), so
+// the capture reads `history list` for candidate ids and `history info` for Begin time and package list.
+func TestCaptureDnfHandle_TextPath(t *testing.T) {
 	h := dnfTextFake()
 	withFakeHost(t, h)
 
@@ -417,6 +472,55 @@ func TestCaptureDnfHandle_FallsBackToText(t *testing.T) {
 	}
 	if want := "dnf history info 2|dnf history info 1"; strings.Join(infoOrder, "|") != want {
 		t.Fatalf("info 调用顺序 = %v, want %q", infoOrder, want)
+	}
+	// Asking for --json fails on every dnf version: it must never be issued.
+	for _, c := range h.calls {
+		if len(c) > 1 && c[1] == "--json" {
+			t.Fatalf("capture issued %v, want no --json call", c)
+		}
+	}
+}
+
+// dnf5 (fedora:latest, 2026-12-21) prints the same transaction in a different shape: the id column
+// is still the first field, but the command line lives under "Description", the timestamp is
+// "2006-01-02 15:04:05" and the package section header is "Packages altered:".
+func TestCaptureDnfHandle_Dnf5Shape(t *testing.T) {
+	h := &fakeHost{
+		manager:   "dnf",
+		installed: map[string]bool{},
+		replies: map[string]fakeReply{
+			"dnf history list":   {out: dnf5HistoryList},
+			"dnf history info 2": {out: dnf5HistoryInfo2},
+			"dnf history info 1": {out: dnf5HistoryInfo1},
+		},
+	}
+	withFakeHost(t, h)
+
+	got, err := captureDnfHandle(context.Background(), "systemd-standalone-tmpfiles", time.Unix(0, 0))
+	if err != nil {
+		t.Fatalf("captureDnfHandle: %v", err)
+	}
+	if want := handleDnfHistory + "2"; got != want {
+		t.Fatalf("handle = %q, want %q", got, want)
+	}
+}
+
+// The dnf5 fields must be read from their own keys: Begin time from the "2006-01-02 15:04:05"
+// layout, the command line from "Description", the package name from the nevra line — and the
+// column-header row must not become a package named "Package".
+func TestParseDnfHistoryInfo_Dnf5Shape(t *testing.T) {
+	e, ok := parseDnfHistoryInfo(dnf5HistoryInfo2)
+	if !ok {
+		t.Fatal("parseDnfHistoryInfo: Begin time not parsed")
+	}
+	if want := time.Date(2026, 11, 1, 6, 47, 42, 0, time.Local); !e.Begin.Equal(want) {
+		t.Errorf("Begin = %v, want %v", e.Begin, want)
+	}
+	if !strings.Contains(e.CommandLine, "remove systemd-standalone-tmpfiles") {
+		t.Errorf("CommandLine = %q, want the dnf5 Description value", e.CommandLine)
+	}
+	if len(e.Packages) != 1 || e.Packages[0] != "systemd-standalone-tmpfiles" {
+		t.Errorf("Packages = %v, want [systemd-standalone-tmpfiles]", e.Packages)
 	}
 }
 

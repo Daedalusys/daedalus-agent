@@ -84,10 +84,31 @@ func testRealApt(t *testing.T) {
 	}
 }
 
-// testRealDnf uses bash already in the image's history (the dnf image does not install packages over the network): dnf4's
-// `history --json` exits 2, so the handle must come from the list/info text path.
+// testRealDnf anchors the rollback handle on a real dnf transaction.
+//
+// dnf4 (Alma 9/10) creates no transaction in the container: its image build already left one
+// mentioning bash, so the handle is captured from the image's own history with "bash" as the target.
+//
+// dnf5 (fedora:latest, 5.4.6.0) must create its own transaction: the image build's transactions are
+// older and mention other packages, so anchoring on them would point at the wrong transaction. The
+// dnf5 leg installs dnf5TestPkg over the network and starts the capture window at the install start.
 func testRealDnf(t *testing.T) {
-	handle, err := agentexec.CaptureDnfHandleForRealMachine(context.Background(), "bash", time.Unix(0, 0))
+	pkg := "bash"
+	since := time.Unix(0, 0)
+	dnf5 := dnfIsFive(t)
+	var before int64
+	if dnf5 {
+		pkg = dnf5TestPkg
+		before = dnfLatestHistoryID(t)
+		since = time.Now()
+		// A preinstalled package would make the install a no-op and create no transaction,
+		// leaving the capture without an anchor.
+		if out, err := osexec.Command("rpm", "-q", pkg).CombinedOutput(); err == nil {
+			t.Fatalf("package %s is already installed (%s): pick a package the image does not ship", pkg, out)
+		}
+		runCmd(t, "dnf", "install", "-y", pkg)
+	}
+	handle, err := agentexec.CaptureDnfHandleForRealMachine(context.Background(), pkg, since)
 	if err != nil {
 		t.Fatalf("captureDnfHandle: %v", err)
 	}
@@ -95,6 +116,17 @@ func testRealDnf(t *testing.T) {
 		t.Fatalf("handle = %q, want dnf-history:<id>", handle)
 	}
 	id := strings.TrimPrefix(handle, "dnf-history:")
+	if dnf5 {
+		got, cerr := strconv.ParseInt(id, 10, 64)
+		if cerr != nil {
+			t.Fatalf("handle id %q is not a transaction id: %v", id, cerr)
+		}
+		// The image build's own transactions are older and mention other packages: anchoring on
+		// one of them would roll back the image, not this apply.
+		if got <= before {
+			t.Fatalf("handle id = %d, want newer than the pre-install transaction %d", got, before)
+		}
+	}
 
 	plan, err := rollback.BuildPlan(context.Background(), handle, rollback.NewCommandAllower())
 	if err != nil {
@@ -106,6 +138,45 @@ func testRealDnf(t *testing.T) {
 	if want := "dnf history undo " + id; plan.Steps[0].Command != want {
 		t.Fatalf("Command = %q, want %q", plan.Steps[0].Command, want)
 	}
+}
+
+// dnf5TestPkg is installed by the dnf5 leg to create a real transaction; it is absent from
+// fedora:latest (verified 2026-12-21: `rpm -q tree` -> "package tree is not installed").
+const dnf5TestPkg = "tree"
+
+// dnfIsFive reports whether the host's dnf is dnf5. Only dnf5 can create a transaction over the
+// network in this test; dnf4 legs must keep relying on the image's own history (no network install).
+func dnfIsFive(t *testing.T) bool {
+	t.Helper()
+	out, err := osexec.Command("dnf", "--version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("dnf --version: %v\n%s", err, out)
+	}
+	return strings.Contains(string(out), "dnf5 version")
+}
+
+// dnfLatestHistoryID returns the newest transaction id in the host's dnf history (0 when there is none).
+func dnfLatestHistoryID(t *testing.T) int64 {
+	t.Helper()
+	out, err := osexec.Command("dnf", "history", "list").CombinedOutput()
+	if err != nil {
+		t.Fatalf("dnf history list: %v\n%s", err, out)
+	}
+	var newest int64
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		id, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil {
+			continue
+		}
+		if id > newest {
+			newest = id
+		}
+	}
+	return newest
 }
 
 func aptHasHistory(t *testing.T) bool {

@@ -104,10 +104,10 @@ jobs:
     name: Package Manager Shapes (${{ matrix.image }})
     runs-on: ubuntu-24.04
     strategy:
-      # One red image does not mean the others are red: let all four finish before deciding.
+      # One red image does not mean the others are red: let all five finish before deciding.
       fail-fast: false
       matrix:
-        image: [debian:13, ubuntu:26.04, almalinux:9, almalinux:10]
+        image: [debian:13, ubuntu:26.04, almalinux:9, almalinux:10, fedora:latest]
     steps:
       - name: Checkout agent
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
